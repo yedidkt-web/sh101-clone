@@ -1,0 +1,92 @@
+        for (int i = 0; i < blockSize && start + i < totalSamples; ++i)
+        {
+            const float x = buffer.getSample (0, i);
+            if (! std::isfinite (x)) arpFinite = false;
+            arpPeak = juce::jmax (arpPeak, std::abs (x));
+            arpAudio.push_back (x);
+        }
+    }
+
+    const auto expected = std::vector<int> { 36, 40, 43, 36, 40, 43, 36, 40, 43, 36, 40, 43, 36, 40, 43, 36 };
+    const bool patternOk = stepNotes.size() >= 12
+                           && std::equal (expected.begin(), expected.begin() + 12, stepNotes.begin());
+    const int spacingOk = stepSamples.size() >= 4 ? stepSamples[2] - stepSamples[1] : 0;
+    std::printf ("  arp steps: %d, first notes:", static_cast<int> (stepNotes.size()));
+    for (size_t i = 0; i < stepNotes.size() && i < 18; ++i) std::printf (" %d", stepNotes[i]);
+    std::printf ("  (delta samples[1->2] = %d, expected 6000)\n", spacingOk);
+
+    check (arpFinite, "arp output is finite");
+    check (patternOk, "arp cycles 36, 40, 43 in UP mode");
+    // Steps are observed once per processBlock, so spacing has up to one
+    // block (128 samples) of observation granularity around the exact 6000.
+    check (spacingOk >= 6000 - blockSize && spacingOk <= 6000 + blockSize,
+           "arp step spacing matches 1/16 at 120 BPM (6000 samples, within one block)");
+    check (stepNotes.size() >= 15 && stepNotes.size() <= 17, "arp stops within one step after keys are released");
+    check (arpPeak > 0.05f && arpPeak <= 0.9701f, "arp audio is audible and bounded");
+    check (! proc.getEngineForTesting().getVoice().isGateOn(), "arp voice is released after all keys are up");
+
+    const auto arpFile = audioDir.getChildFile ("12_arp_plugin.wav");
+    writeWavMono (arpFile, arpAudio, sr);
+    check (arpFile.existsAsFile() && arpFile.getSize() > 100000, "arp audio written to artifacts/audio/12_arp_plugin.wav");
+
+    // ---- 3. Optional editor snapshot ---------------------------------------
+    if (! screenshotPath.empty())
+    {
+        // Off-screen font diagnostic: proves whether JUCE can rasterise glyphs
+        // in this environment (Linux CI / Xvfb); not needed on macOS.
+        {
+            const auto families = juce::Font::findAllTypefaceNames();
+            std::printf ("  font diagnostic: default sans='%s', families=%d, first='%s'\n",
+                         juce::Font::getDefaultSansSerifFontName().toRawUTF8(),
+                         families.size(), families.joinIntoString (", ").substring (0, 120).toRawUTF8());
+            auto tf = juce::Typeface::createSystemTypefaceFor (juce::FontOptions ("DejaVu Sans", 24.0f, juce::Font::plain));
+            std::printf ("  font diagnostic: DejaVu typeface=%s\n", tf != nullptr ? tf->getName().toRawUTF8() : "NULL");
+            juce::Image test (juce::Image::RGB, 460, 110, false);
+            juce::Graphics tg (test);
+            tg.fillAll (juce::Colours::black);
+            tg.setColour (juce::Colours::red);
+            tg.fillRect (2, 2, 20, 20);
+            tg.setColour (juce::Colours::white);
+            tg.setFont (juce::Font (juce::FontOptions ("DejaVu Sans", 24.0f, juce::Font::plain)));
+            tg.drawText ("FONT TEST DejaVu 123", 10, 6, 440, 34, juce::Justification::centredLeft, false);
+            tg.setFont (juce::Font (juce::FontOptions (24.0f)));
+            tg.drawText ("DEFAULT FONT 456", 10, 48, 440, 34, juce::Justification::centredLeft, false);
+            juce::File f ("/tmp/sh101_fonttest.png");
+            f.deleteFile();
+            if (auto s = std::make_unique<juce::FileOutputStream> (f); s->openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (test, *s);
+                s->flush();
+            }
+        }
+
+        std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+        if (editor != nullptr)
+        {
+            editor->setSize (1200, 660);
+            editor->setVisible (true);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (350);
+            const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+            juce::File outFile (screenshotPath);
+            outFile.deleteFile();
+            if (auto stream = std::make_unique<juce::FileOutputStream> (outFile); stream->openedOk())
+            {
+                juce::PNGImageFormat png;
+                png.writeImageToStream (image, *stream);
+                stream->flush();
+                std::printf ("  screenshot: %s (%d x %d, %lld bytes)\n", outFile.getFullPathName().toRawUTF8(),
+                             image.getWidth(), image.getHeight(), static_cast<long long> (outFile.getSize()));
+            }
+            editor->setVisible (false);
+            check (outFile.existsAsFile() && outFile.getSize() > 5000, "editor snapshot PNG is written");
+        }
+        else
+        {
+            check (false, "editor could be created");
+        }
+    }
+
+    std::printf ("SH101PluginSmoke: %s\n", failures == 0 ? "ALL PASSED" : "FAILURES");
+    return failures == 0 ? 0 : 1;
+}
