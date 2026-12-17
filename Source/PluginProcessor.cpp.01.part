@@ -1,3 +1,92 @@
+  {
+        for (int pass = 0; pass < 2 && n < 48; ++pass)
+            for (int i = 0; i < count && n < 48; ++i)
+            {
+                const int note = source[i] + 12 * pass;
+                if (note <= 127) dest[n++] = note;
+            }
+        return n > 0 ? n : 0;
+    }
+
+    // SKIP: every other note.
+    if (mode == 8)
+    {
+        for (int i = 0; i < count && n < 48; i += 2)
+        {
+            const int note = source[i];
+            if (note <= 127) dest[n++] = note;
+        }
+        if (n == 0)
+        {
+            for (int i = 0; i < count && n < 48; ++i)
+            {
+                const int note = source[i];
+                if (note <= 127) dest[n++] = note;
+            }
+        }
+        return n > 0 ? n : 0;
+    }
+
+    // Default: ascending with octave range.
+    for (int oct = 0; oct < octaves; ++oct)
+    {
+        for (int i = 0; i < count && n < 48; ++i)
+        {
+            const int note = source[i] + 12 * oct;
+            if (note <= 127)
+                dest[n++] = note;
+        }
+    }
+    return n;
+}
+
+int SH101CloneAudioProcessor::pickArpNote (const int* sequence, int sequenceLength, int mode, int& cursor) noexcept
+{
+    if (sequenceLength <= 0)
+        return -1;
+
+    const int cycleLength = (mode == 2 && sequenceLength > 2) ? (2 * sequenceLength - 2) : sequenceLength;
+    cursor %= cycleLength;
+    if (cursor < 0)
+        cursor += cycleLength;
+
+    int index;
+    if (mode == 2)
+        index = cursor < sequenceLength ? cursor : (2 * sequenceLength - 2 - cursor);
+    else if (mode == 3)
+    {
+        arpRngState ^= arpRngState << 13;
+        arpRngState ^= arpRngState >> 17;
+        arpRngState ^= arpRngState << 5;
+        index = static_cast<int> (arpRngState % static_cast<uint32_t> (sequenceLength));
+    }
+    else if (mode == 7) // RANDOM WALK
+    {
+        arpRngState ^= arpRngState << 13;
+        arpRngState ^= arpRngState >> 17;
+        arpRngState ^= arpRngState << 5;
+        const int step = (arpRngState & 1u) ? 1 : -1;
+        cursor += step;
+        if (cursor < 0) cursor = sequenceLength - 1;
+        if (cursor >= sequenceLength) cursor = 0;
+        index = cursor;
+    }
+    else
+        index = cursor;
+
+    ++cursor;
+    if (cursor >= cycleLength)
+        cursor = 0;
+
+    if (mode == 1) // down
+        return sequence[sequenceLength - 1 - (index % sequenceLength)];
+    return sequence[index];
+}
+
+int SH101CloneAudioProcessor::buildArpEvents (const sh101::MidiEvent* raw, int rawCount, int numSamples,
+                                              double bpm, double sr, bool arpEnabled,
+                                              sh101::MidiEvent* out, int maxOut) noexcept
+{
     int outCount = 0;
     auto emit = [&] (int offset, sh101::MidiEvent::Type type, int note)
     {
@@ -36,7 +125,7 @@
         clearHeldNotes();
     }
 
-    const int mode = juce::jlimit (0, 3, static_cast<int> (std::lround (valueOr (cached.arpMode, 0.0f))));
+    const int mode = juce::jlimit (0, 9, static_cast<int> (std::lround (valueOr (cached.arpMode, 0.0f))));
     const int rateIndex = juce::jlimit (0, 4, static_cast<int> (std::lround (valueOr (cached.arpRate, 2.0f))));
     const int octaves = juce::jlimit (1, 3, static_cast<int> (std::lround (valueOr (cached.arpOctaves, 0.0f))) + 1);
     const double gate = juce::jlimit (0.10, 0.95, static_cast<double> (valueOr (cached.arpGate, 0.5f)));
@@ -158,82 +247,3 @@
             if (arpActiveNote >= 0)
             {
                 emit (at, sh101::MidiEvent::Type::noteOff, arpActiveNote);
-                arpActiveNote = -1;
-            }
-            gateActive = false;
-            gateOff = 0.0;
-            continue;
-        }
-
-        // 2b) A gate-off exactly on a step boundary is superseded by the step
-        //     handler, which releases the previous note after the new note-on.
-
-        // 3) Step event.
-        if (nextStep <= 1.0e-6)
-        {
-            int sequence[48];
-            const int seqLen = buildArpSequence (sequence, octaves);
-            const int note = pickArpNote (sequence, seqLen, mode, arpCursor);
-            if (note < 0)
-            {
-                gateActive = false;
-                nextStep = stepSamples;
-                continue;
-            }
-
-            // New note-on first, then note-off of the previous note: the engine
-            // sees an overlap and applies mono legato / portamento.
-            emit (at, sh101::MidiEvent::Type::noteOn, note);
-            if (arpActiveNote >= 0)
-                emit (at, sh101::MidiEvent::Type::noteOff, arpActiveNote);
-
-            arpActiveNote = note;
-            const double gateSamples = juce::jlimit (1.0, stepSamples, std::round (gate * stepSamples));
-            gateActive = true;
-            gateOff = gateSamples;
-            nextStep = stepSamples;
-            continue;
-        }
-
-    }
-
-    // Advance the clocks from the last handled event to the end of this block.
-    const double remaining = static_cast<double> (numSamples) - pos;
-    if (heldCount > 0)
-    {
-        nextStep = juce::jmax (0.0, nextStep - remaining);
-        if (gateActive)
-            gateOff = juce::jmax (0.0, gateOff - remaining);
-    }
-    else
-    {
-        gateActive = false;
-        nextStep = 0.0;
-        gateOff = 0.0;
-    }
-
-    arpNextStepCountdown = juce::jmax (0.0, nextStep);
-    arpGateCountdown = gateActive ? juce::jmax (0.0, gateOff) : 0.0;
-    return outCount;
-}
-
-// =============================================================================
-// Audio processing
-// =============================================================================
-void SH101CloneAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
-{
-    juce::ScopedNoDenormals noDenormals;
-
-    const int numSamples = buffer.getNumSamples();
-    const int numChannels = buffer.getNumChannels();
-    if (numSamples <= 0 || numChannels <= 0)
-        return;
-
-    // Parse MIDI into a fixed stack array (no allocation).
-    std::array<sh101::MidiEvent, sh101::kMaxMidiEvents> rawEvents;
-    int rawCount = 0;
-    for (const auto metadata : midiMessages)
-    {
-        if (rawCount >= sh101::kMaxMidiEvents)
-            break;
-

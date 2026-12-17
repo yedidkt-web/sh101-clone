@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "FactoryPresets.h"
 
 #include <cmath>
 
@@ -162,7 +163,11 @@ void SH101CloneAudioProcessor::addHeldNote (int note) noexcept
         if (heldNotes[i] == note)
             return;
     if (heldCount < kMaxHeldNotes)
-        heldNotes[heldCount++] = note;
+    {
+        heldNotes[heldCount] = note;
+        heldOrder[heldOrderCount++] = note;
+        ++heldCount;
+    }
 
     // Insertion sort, ascending. Fixed-size and allocation-free.
     for (int i = heldCount - 1; i > 0 && heldNotes[i - 1] > heldNotes[i]; --i)
@@ -178,7 +183,17 @@ void SH101CloneAudioProcessor::removeHeldNote (int note) noexcept
             for (int j = i; j + 1 < heldCount; ++j)
                 heldNotes[j] = heldNotes[j + 1];
             --heldCount;
-            return;
+            break;
+        }
+    }
+    for (int i = 0; i < heldOrderCount; ++i)
+    {
+        if (heldOrder[i] == note)
+        {
+            for (int j = i; j + 1 < heldOrderCount; ++j)
+                heldOrder[j] = heldOrder[j + 1];
+            --heldOrderCount;
+            break;
         }
     }
 }
@@ -186,56 +201,49 @@ void SH101CloneAudioProcessor::removeHeldNote (int note) noexcept
 void SH101CloneAudioProcessor::clearHeldNotes() noexcept
 {
     heldCount = 0;
+    heldOrderCount = 0;
 }
 
-int SH101CloneAudioProcessor::buildArpSequence (int* dest, int octaves) const noexcept
+int SH101CloneAudioProcessor::buildArpSequence (int* dest, int octaves, int mode) const noexcept
 {
     int n = 0;
-    for (int oct = 0; oct < octaves; ++oct)
+    const int* source = heldNotes;
+    int count = heldCount;
+    if (mode == 5 && heldOrderCount > 0) // AS PLAYED
     {
-        for (int i = 0; i < heldCount && n < 48; ++i)
+        source = heldOrder;
+        count = heldOrderCount;
+    }
+
+    if (mode == 4) // DOWN-UP
+    {
+        for (int i = count - 1; i >= 0 && n < 48; --i)
         {
-            const int note = heldNotes[i] + 12 * oct;
-            if (note <= 127)
-                dest[n++] = note;
+            const int note = source[i];
+            if (note <= 127) dest[n++] = note;
         }
+        for (int i = 1; i < count - 1 && n < 48; ++i)
+        {
+            const int note = source[i];
+            if (note <= 127) dest[n++] = note;
+        }
+        return n > 0 ? n : 0;
     }
-    return n;
-}
 
-int SH101CloneAudioProcessor::pickArpNote (const int* sequence, int sequenceLength, int mode, int& cursor) noexcept
-{
-    if (sequenceLength <= 0)
-        return -1;
-
-    const int cycleLength = (mode == 2 && sequenceLength > 2) ? (2 * sequenceLength - 2) : sequenceLength;
-    cursor %= cycleLength;
-    if (cursor < 0)
-        cursor += cycleLength;
-
-    int index;
-    if (mode == 2)
-        index = cursor < sequenceLength ? cursor : (2 * sequenceLength - 2 - cursor);
-    else if (mode == 3)
+    if (mode == 9) // PING-PONG (endpoints repeated)
     {
-        arpRngState ^= arpRngState << 13;
-        arpRngState ^= arpRngState >> 17;
-        arpRngState ^= arpRngState << 5;
-        index = static_cast<int> (arpRngState % static_cast<uint32_t> (sequenceLength));
+        for (int i = 0; i < count && n < 48; ++i)
+        {
+            const int note = source[i];
+            if (note <= 127) dest[n++] = note;
+        }
+        for (int i = count - 2; i >= 1 && n < 48; --i)
+        {
+            const int note = source[i];
+            if (note <= 127) dest[n++] = note;
+        }
+        return n > 0 ? n : 0;
     }
-    else
-        index = cursor;
 
-    ++cursor;
-    if (cursor >= cycleLength)
-        cursor = 0;
-
-    if (mode == 1) // down
-        return sequence[sequenceLength - 1 - (index % sequenceLength)];
-    return sequence[index];
-}
-
-int SH101CloneAudioProcessor::buildArpEvents (const sh101::MidiEvent* raw, int rawCount, int numSamples,
-                                              double bpm, double sr, bool arpEnabled,
-                                              sh101::MidiEvent* out, int maxOut) noexcept
-{
+    // OCTAVE JUMP: play the sequence, then the same sequence one octave up.
+    if (mode == 6)
