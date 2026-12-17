@@ -713,9 +713,9 @@ void SH101CloneAudioProcessor::loadFactoryPreset (int index)
             if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (param))
             {
                 int idx = static_cast<int> (std::lround (ov.second));
-                idx = juce::jlimit (0, juce::jmax (1, c->getNumSteps() - 1), idx);
-                if (c->getNumSteps() > 1)
-                    c->setValueNotifyingHost (static_cast<float> (idx) / static_cast<float> (c->getNumSteps() - 1));
+                idx = juce::jlimit (0, juce::jmax (1, static_cast<int> (c->choices.size()) - 1), idx);
+                if (c->choices.size() > 1)
+                    c->setValueNotifyingHost (static_cast<float> (idx) / static_cast<float> (c->choices.size() - 1));
             }
             else if (auto* b = dynamic_cast<juce::AudioParameterBool*> (param))
             {
