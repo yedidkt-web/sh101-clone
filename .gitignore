@@ -1,0 +1,14 @@
+# Build trees
+/build/
+/build-*/
+/cmake-build-*/
+
+# Local tooling and caches
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Audio / analysis output is kept on purpose (tracked) for review.
+# Uncomment if you do not want binaries in git:
+# artifacts/audio/*.wav

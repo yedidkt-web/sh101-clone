@@ -1,0 +1,152 @@
+name: Build macOS (VST3 + AU)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Universal VST3 + AU build, auval and pluginval
+    runs-on: macos-14
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare tools and log folder
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          chmod +x scripts/*.sh
+          xcodebuild -version
+          cmake --version
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+          ninja --version
+
+      - name: Download pluginval
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-tools
+          curl -fL --retry 3 \
+            "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip" \
+            -o .ci-tools/pluginval.zip
+          unzip -q -o .ci-tools/pluginval.zip -d .ci-tools
+          PLUGINVAL=".ci-tools/pluginval.app/Contents/MacOS/pluginval"
+          test -x "$PLUGINVAL"
+          chmod +x "$PLUGINVAL"
+          echo "PLUGINVAL=$PLUGINVAL" >> "$GITHUB_ENV"
+          "$PLUGINVAL" --version | tee artifacts/ci/pluginval_version.log
+
+      - name: Build VST3, AU and Standalone via scripts/build_macos.sh
+        id: build
+        run: |
+          set -o pipefail
+          bash scripts/build_macos.sh 2>&1 | tee artifacts/ci/build_macos.log
+
+      - name: Check universal architectures
+        id: arch
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          VST3_BIN="$HOME/Library/Audio/Plug-Ins/VST3/SH-101 Clone.vst3/Contents/MacOS/SH-101 Clone"
+          AU_BIN="$HOME/Library/Audio/Plug-Ins/Components/SH-101 Clone.component/Contents/MacOS/SH-101 Clone"
+          {
+            echo "VST3:"
+            lipo -info "$VST3_BIN"
+            echo "AU:"
+            lipo -info "$AU_BIN"
+          } 2>&1 | tee artifacts/ci/lipo.log
+          lipo -info "$VST3_BIN" | grep -q "arm64 x86_64"
+          lipo -info "$AU_BIN" | grep -q "arm64 x86_64"
+          echo "Both bundles contain arm64 and x86_64." | tee -a artifacts/ci/lipo.log
+
+      - name: Package VST3 and AU bundles
+        id: package
+        if: steps.build.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/plugins
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$HOME/Library/Audio/Plug-Ins/VST3/SH-101 Clone.vst3" \
+            "artifacts/plugins/SH-101 Clone.vst3.zip"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$HOME/Library/Audio/Plug-Ins/Components/SH-101 Clone.component" \
+            "artifacts/plugins/SH-101 Clone.component.zip"
+          ls -lh artifacts/plugins
+
+      - name: Run auval on the AU
+        id: auval
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -strict -v aumu Sh01 Cdsp 2>&1 | tee artifacts/ci/auval.log
+
+      - name: Run pluginval on the VST3
+        id: pluginval_vst3
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          "$PLUGINVAL" --strictness-level 5 --validate-in-process --verbose \
+            "$HOME/Library/Audio/Plug-Ins/VST3/SH-101 Clone.vst3" \
+            2>&1 | tee artifacts/ci/pluginval_vst3.log
+
+      - name: Run pluginval on the AU
+        id: pluginval_au
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          "$PLUGINVAL" --strictness-level 5 --validate-in-process --verbose \
+            "$HOME/Library/Audio/Plug-Ins/Components/SH-101 Clone.component" \
+            2>&1 | tee artifacts/ci/pluginval_au.log
+
+      - name: Report validation result
+        if: always()
+        run: |
+          echo "build:         ${{ steps.build.outcome }}"
+          echo "arch:          ${{ steps.arch.outcome }}"
+          echo "auval:         ${{ steps.auval.outcome }}"
+          echo "pluginval VST3: ${{ steps.pluginval_vst3.outcome }}"
+          echo "pluginval AU:  ${{ steps.pluginval_au.outcome }}"
+          if [[ "${{ steps.build.outcome }}" != "success" ||
+                "${{ steps.arch.outcome }}" != "success" ||
+                "${{ steps.package.outcome }}" != "success" ||
+                "${{ steps.auval.outcome }}" != "success" ||
+                "${{ steps.pluginval_vst3.outcome }}" != "success" ||
+                "${{ steps.pluginval_au.outcome }}" != "success" ]]; then
+            echo "One or more macOS build or validation steps failed. See the uploaded logs in artifacts/ci."
+            exit 1
+          fi
+
+      - name: Upload logs as artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-vst3-au-logs
+          path: artifacts/ci/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload built VST3 and AU as artifacts
+        if: steps.package.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-vst3-au-plugins
+          path: artifacts/plugins/
+          if-no-files-found: error
+          retention-days: 14
