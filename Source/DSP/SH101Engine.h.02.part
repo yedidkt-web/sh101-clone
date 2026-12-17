@@ -1,0 +1,268 @@
+        // Final safety saturator. The output can never exceed +/- 0.97, even
+        // with every source, +6 dB master and self-oscillating resonance.
+        out = 0.97f * fastTanh (out * (1.0f / 0.97f));
+
+        if (! std::isfinite (out))
+        {
+            // Last-resort guard against a corrupted host state.
+            allSoundOff();
+            out = 0.0f;
+        }
+
+        return out;
+    }
+
+    // Pitch bend is set from the engine as a normalised value (-1..+1).
+    void setPitchBend (float normalised) noexcept
+    {
+        pendingBend = juce::jlimit (-1.0f, 1.0f, normalised);
+    }
+
+    bool isGateOn() const noexcept { return state.gateOn; }
+    float getEnvelopeValue() const noexcept { return state.envValue; }
+    int getCurrentNote() const noexcept { return state.currentNote; }
+
+private:
+    static inline float midiToHz (int note) noexcept
+    {
+        return 440.0f * std::exp2 ((static_cast<float> (note) - 69.0f) / 12.0f);
+    }
+
+    static inline float polyBlep (float t, float dt) noexcept
+    {
+        if (t < dt)
+        {
+            t /= dt;
+            return t + t - t * t - 1.0f;
+        }
+        if (t > 1.0f - dt)
+        {
+            t = (t - 1.0f) / dt;
+            return t * t + t + t + 1.0f;
+        }
+        return 0.0f;
+    }
+
+    static inline float fastTanh (float x) noexcept
+    {
+        return LadderFilter::fastTanh (x);
+    }
+
+    static inline float nextBipolar (uint32_t& s) noexcept
+    {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return static_cast<float> (s >> 8) * (2.0f / 16777216.0f) - 1.0f;
+    }
+
+    void initRng() noexcept
+    {
+        state.rngState = 0x101c0de5u;
+        state.lfoRngState = 0x51f15e0du;
+        state.slowPitch = state.fastPitch = state.slowPw = 0.0f;
+        for (int i = 0; i < 8; ++i)
+        {
+            (void) nextBipolar (state.rngState);
+            (void) nextBipolar (state.lfoRngState);
+        }
+    }
+
+    void triggerEnvelope() noexcept
+    {
+        state.envStage = VoiceState::EnvStage::attack;
+    }
+
+    bool removeHeldNote (int note) noexcept
+    {
+        for (int i = 0; i < state.stackCount; ++i)
+        {
+            if (state.noteStack[i] == note)
+            {
+                for (int j = i; j + 1 < state.stackCount; ++j)
+                    state.noteStack[j] = state.noteStack[j + 1];
+                --state.stackCount;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    inline void updateDrift (const PreparedParams& p) noexcept
+    {
+        // Random walk in three independent low-passed noise streams. The slow
+        // stream is ~0.35 Hz, the fast one ~3 Hz. Updates every sample are cheap.
+        const float r0 = nextBipolar (state.rngState);
+        const float r1 = nextBipolar (state.rngState);
+        const float r2 = nextBipolar (state.rngState);
+        state.slowPitch += driftSlowCoef * (r0 - state.slowPitch);
+        state.fastPitch += driftFastCoef * (r1 - state.fastPitch);
+        state.slowPw    += driftSlowCoef * (r2 - state.slowPw);
+        (void) p;
+    }
+
+    inline float advanceLfo (const PreparedParams& p) noexcept
+    {
+        state.lfoPhase += p.lfoPhaseInc;
+        if (state.lfoPhase >= 1.0f)
+        {
+            state.lfoPhase -= 1.0f;
+            state.lfoSh = nextBipolar (state.lfoRngState);
+        }
+
+        float v = 0.0f;
+        switch (p.lfoWave)
+        {
+            case 0: // triangle: -1 at phase 0, +1 at phase 0.5
+                v = 1.0f - 4.0f * std::abs (state.lfoPhase - 0.5f);
+                break;
+            case 1: // square
+                v = state.lfoPhase < 0.5f ? 1.0f : -1.0f;
+                break;
+            case 2: // sample & hold random
+                v = state.lfoSh;
+                break;
+            default:
+            {
+                // Smooth noise (band-limited with a one-pole, then normalised).
+                const float n = nextBipolar (state.lfoRngState);
+                state.lfoNoiseLp += lfoNoiseCoef * (n - state.lfoNoiseLp);
+                v = juce::jlimit (-1.0f, 1.0f, state.lfoNoiseLp * 3.0f);
+                break;
+            }
+        }
+
+        state.lastLfo = v;
+        return v;
+    }
+
+    inline float advanceEnvelope (const PreparedParams& p) noexcept
+    {
+        switch (state.envStage)
+        {
+            case VoiceState::EnvStage::attack:
+                // Charge slightly past 1 so the peak arrives in exactly the
+                // selected attack time; clamping at 1 gives the analog knee.
+                state.envValue += (1.15f - state.envValue) * p.attackCoef;
+                if (state.envValue >= 1.0f)
+                {
+                    state.envValue = 1.0f;
+                    state.envStage = VoiceState::EnvStage::decay;
+                }
+                break;
+
+            case VoiceState::EnvStage::decay:
+                state.envValue = p.sustain + (state.envValue - p.sustain) * p.decayCoef;
+                break;
+
+            case VoiceState::EnvStage::release:
+                state.envValue *= p.releaseCoef;
+                if (state.envValue < 1.0e-5f)
+                {
+                    state.envValue = 0.0f;
+                    state.envStage = VoiceState::EnvStage::idle;
+                }
+                break;
+
+            case VoiceState::EnvStage::idle:
+            default:
+                state.envValue = 0.0f;
+                break;
+        }
+        return state.envValue;
+    }
+
+    VoiceState state;
+    LadderFilter filter;
+
+    double osSampleRate = 192000.0;
+    float pendingBend = 0.0f;
+    float lastRangeOctaves = 0.0f;
+
+    // Coefficients derived from the oversampled rate (set in prepare()).
+    float driftSlowCoef = 1.0e-5f;
+    float driftFastCoef = 1.0e-4f;
+    float dcCoef = 0.999f;
+    float cutoffCoef = 0.005f;
+    float resCoef = 0.001f;
+    float noiseLpCoef = 0.3f;
+    float lfoNoiseCoef = 0.05f;
+
+public:
+    void updateCoefficients (double newOsSampleRate) noexcept
+    {
+        osSampleRate = newOsSampleRate;
+        const double sr = osSampleRate;
+        driftSlowCoef = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 0.35 / sr));
+        driftFastCoef = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 3.0  / sr));
+        dcCoef        = static_cast<float> (1.0 - 2.0 * juce::MathConstants<double>::pi * 8.0 / sr);
+        cutoffCoef    = static_cast<float> (1.0 - std::exp (-1.0 / (0.0010 * sr)));
+        resCoef       = static_cast<float> (1.0 - std::exp (-1.0 / (0.0025 * sr)));
+        noiseLpCoef   = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 12000.0 / sr));
+        lfoNoiseCoef  = static_cast<float> (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * 180.0 / sr));
+    }
+};
+
+// -----------------------------------------------------------------------------
+// Engine: oversampling wrapper, block processing and event scheduling.
+// -----------------------------------------------------------------------------
+class Engine
+{
+public:
+    Engine()
+        : oversampler (1, kOversamplingFactor,
+                       juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true)
+    {
+    }
+
+    void prepare (double newSampleRate, int maxBlockSize)
+    {
+        sampleRate = newSampleRate > 0.0 ? newSampleRate : 44100.0;
+        maxBlock = juce::jmax (32, maxBlockSize);
+        osSampleRate = sampleRate * kOsFactor;
+
+        oversampler.initProcessing (static_cast<size_t> (maxBlock));
+        oversampler.setUsingIntegerLatency (true);
+
+        baseBuffer.setSize (1, maxBlock, false, true, true);
+        osBuffer.setSize (1, maxBlock * kOsFactor, false, true, true);
+
+        voice.prepare (osSampleRate);
+        voice.updateCoefficients (osSampleRate);
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        voice.reset();
+        voice.updateCoefficients (osSampleRate);
+        voice.setPitchBend (0.0f);
+        wasPrepared = true;
+    }
+
+    int getLatencySamples() const noexcept
+    {
+        return static_cast<int> (std::lround (oversampler.getLatencyInSamples()));
+    }
+
+    double getSampleRate() const noexcept { return sampleRate; }
+
+    // Renders numSamples into output (mono). input may be nullptr: the synth
+    // does not use audio input. Events must be sorted by sampleOffset.
+    void processBlock (const float* /*input*/, float* output, int numSamples,
+                       const MidiEvent* events, int numEvents, const SynthParams& params)
+    {
+        if (! wasPrepared)
+            return;
+
+        if (numSamples <= 0)
+            return;
+
+        const auto pp = prepareParams (params);
+
+        // The host normally keeps blocks <= maxBlock, but chunk anyway.
+        int processed = 0;
+        while (processed < numSamples)
+        {
+            const int chunk = juce::jmin (numSamples - processed, maxBlock);
+            processChunk (output + processed, chunk, events, numEvents, processed, pp);
