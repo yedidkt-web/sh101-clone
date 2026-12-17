@@ -48,6 +48,10 @@ public:
 
     sh101::Engine& getEngineForTesting() noexcept { return engine; }
 
+    int getNumFactoryPresets() const noexcept { return 40; }
+    const char* getFactoryPresetName (int index) const noexcept;
+    void loadFactoryPreset (int index);
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
@@ -98,7 +102,7 @@ private:
     void addHeldNote (int note) noexcept;
     void removeHeldNote (int note) noexcept;
     void clearHeldNotes() noexcept;
-    int buildArpSequence (int* dest, int octaves) const noexcept;
+    int buildArpSequence (int* dest, int octaves, int mode) const noexcept;
     int pickArpNote (const int* sequence, int sequenceLength, int mode, int& cursor) noexcept;
 
     // Converts raw MIDI + arp clock into engine events. Returns event count.
@@ -116,6 +120,8 @@ private:
     static constexpr int kMaxHeldNotes = 16;
     int heldNotes[kMaxHeldNotes] {};
     int heldCount = 0;
+    int heldOrder[kMaxHeldNotes] {};
+    int heldOrderCount = 0;
     int arpCursor = 0;
     int arpActiveNote = -1;
     int arpLastStepSamples = 0;

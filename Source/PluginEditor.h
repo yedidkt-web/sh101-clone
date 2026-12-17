@@ -79,6 +79,8 @@ private:
     std::vector<std::unique_ptr<Fader>> faders;
     std::vector<std::unique_ptr<Choice>> choices;
     std::vector<std::unique_ptr<Toggle>> toggles;
+    std::unique_ptr<juce::ComboBox> presetBox;
+    std::unique_ptr<juce::Label> presetLabel;
     std::unique_ptr<ScopeDisplay> scopeDisplay;
 
     static constexpr float kDesignWidth = 1200.0f;
