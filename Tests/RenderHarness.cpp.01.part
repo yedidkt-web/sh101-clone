@@ -1,0 +1,221 @@
+            s.params.keyTrack = 0.4f;
+            s.params.attackSeconds = 0.002f;
+            s.params.decaySeconds = 0.4f;
+            s.params.sustain = 0.80f;
+            s.params.releaseSeconds = 0.16f;
+            s.params.glideSeconds = 0.35f;
+            s.params.monoMode = 0;
+            s.params.masterGainDb = -6.0f;
+            s.seconds = 4.8;
+            s.events.push_back (noteOn (sr, 0.20, 36));
+            s.events.push_back (noteOn (sr, 1.20, 43));
+            s.events.push_back (noteOn (sr, 2.30, 48));
+            s.events.push_back (noteOff (sr, 2.70, 36)); // old C2 released, current C3 keeps sounding
+            s.events.push_back (noteOff (sr, 3.10, 48)); // falls back to held G2
+            s.events.push_back (noteOff (sr, 4.10, 43));
+            v.push_back (s);
+        }
+
+        // 07: noise source through resonant filter.
+        {
+            Scenario s;
+            s.name = "07_noise_sweep";
+            s.params = baseParams();
+            s.params.sawLevel = 0.0f;
+            s.params.noiseLevel = 1.0f;
+            s.params.noiseColor = 0.50f;
+            s.params.cutoffHz = 220.0f;
+            s.params.resonance = 0.75f;
+            s.params.filterEnvAmt = 0.70f;
+            s.params.keyTrack = 0.0f;
+            s.params.attackSeconds = 0.005f;
+            s.params.decaySeconds = 0.45f;
+            s.params.sustain = 0.30f;
+            s.params.releaseSeconds = 0.20f;
+            s.params.masterGainDb = -5.0f;
+            s.seconds = 2.4;
+            s.events.push_back (noteOn (sr, 0.10, 48));
+            s.events.push_back (noteOff (sr, 1.00, 48));
+            s.events.push_back (noteOn (sr, 1.30, 55));
+            s.events.push_back (noteOff (sr, 1.95, 55));
+            v.push_back (s);
+        }
+
+        // 08: high saw for aliasing measurement (C6 = 1046.5 Hz at 8').
+        {
+            Scenario s;
+            s.name = "08_high_saw_alias";
+            s.params = baseParams();
+            s.params.sawLevel = 1.0f;
+            s.params.subLevel = 0.0f;
+            s.params.drift = 0.0f;
+            s.params.cutoffHz = 18000.0f;
+            s.params.resonance = 0.0f;
+            s.params.filterEnvAmt = 0.0f;
+            s.params.keyTrack = 0.0f;
+            s.params.filterDrive = 0.0f;
+            s.params.bassComp = 0.0f;
+            s.params.attackSeconds = 0.002f;
+            s.params.decaySeconds = 0.2f;
+            s.params.sustain = 1.0f;
+            s.params.releaseSeconds = 0.05f;
+            s.params.masterGainDb = -14.0f;
+            s.seconds = 2.2;
+            s.events.push_back (noteOn (sr, 0.08, 84));
+            s.events.push_back (noteOff (sr, 1.95, 84));
+            v.push_back (s);
+        }
+
+        // 09: stress test: every source at maximum, max resonance, +6 dB master.
+        {
+            Scenario s;
+            s.name = "09_stress_all_max";
+            s.params = baseParams();
+            s.params.sawLevel = 1.0f;
+            s.params.pulseLevel = 1.0f;
+            s.params.subLevel = 1.0f;
+            s.params.noiseLevel = 1.0f;
+            s.params.subMode = 2;
+            s.params.cutoffHz = 320.0f;
+            s.params.resonance = 1.05f;
+            s.params.filterEnvAmt = 1.0f;
+            s.params.filterLfoAmt = 1.0f;
+            s.params.keyTrack = 1.0f;
+            s.params.filterDrive = 1.0f;
+            s.params.bassComp = 1.0f;
+            s.params.attackSeconds = 0.0015f;
+            s.params.decaySeconds = 0.15f;
+            s.params.sustain = 0.8f;
+            s.params.releaseSeconds = 0.08f;
+            s.params.lfoRateHz = 9.0f;
+            s.params.lfoWave = 1;
+            s.params.lfoFilterDepth = 1.0f;
+            s.params.lfoPitchDepth = 0.2f;
+            s.params.pwmMode = 1;
+            s.params.pulseWidthPwm = 0.90f;
+            s.params.masterGainDb = 6.0f;
+            s.seconds = 4.0;
+            const int notes[] = { 24, 31, 36, 43, 48, 55, 60, 67, 72, 79, 84, 91, 96, 91, 84, 79, 72, 67, 60, 55, 48, 43, 36, 31 };
+            double t = 0.05;
+            for (int i = 0; i < 24; ++i)
+            {
+                s.events.push_back (noteOn (sr, t, notes[i]));
+                s.events.push_back (noteOff (sr, t + 0.12, notes[i]));
+                t += 0.15;
+            }
+            v.push_back (s);
+        }
+
+        // 10: VCA GATE mode with a zero sustain envelope (filter still plucked).
+        {
+            Scenario s;
+            s.name = "10_vca_gate_mode";
+            s.params = baseParams();
+            s.params.sawLevel = 0.90f;
+            s.params.subLevel = 0.40f;
+            s.params.cutoffHz = 850.0f;
+            s.params.resonance = 0.35f;
+            s.params.filterEnvAmt = 0.65f;
+            s.params.attackSeconds = 0.0015f;
+            s.params.decaySeconds = 0.15f;
+            s.params.sustain = 0.0f;
+            s.params.releaseSeconds = 0.05f;
+            s.params.vcaMode = 1;
+            s.params.masterGainDb = -6.0f;
+            s.seconds = 2.8;
+            s.events.push_back (noteOn (sr, 0.10, 48));
+            s.events.push_back (noteOff (sr, 0.16, 48)); // very short key press
+            s.events.push_back (noteOn (sr, 0.80, 48));
+            s.events.push_back (noteOff (sr, 1.45, 48));
+            s.events.push_back (noteOn (sr, 2.00, 55));
+            s.events.push_back (noteOff (sr, 2.40, 55));
+            v.push_back (s);
+        }
+
+        // 11: pitch bend +/- 7 semitones check (bend flame at t=0.7 and t=1.7).
+        {
+            Scenario s;
+            s.name = "11_pitch_bend";
+            s.params = baseParams();
+            s.params.sawLevel = 0.90f;
+            s.params.cutoffHz = 3000.0f;
+            s.params.resonance = 0.05f;
+            s.params.filterEnvAmt = 0.0f;
+            s.params.keyTrack = 0.0f;
+            s.params.sustain = 1.0f;
+            s.params.bendSemitones = 7.0f;
+            s.params.masterGainDb = -9.0f;
+            s.seconds = 2.8;
+            s.events.push_back (noteOn (sr, 0.10, 48));
+            s.events.push_back ({ static_cast<int> (0.70 * sr), sh101::MidiEvent::Type::pitchBend, 0, 1.0f, 1.0f });
+            s.events.push_back ({ static_cast<int> (1.70 * sr), sh101::MidiEvent::Type::pitchBend, 0, 1.0f, -1.0f });
+            s.events.push_back ({ static_cast<int> (2.30 * sr), sh101::MidiEvent::Type::pitchBend, 0, 1.0f, 0.0f });
+            s.events.push_back (noteOff (sr, 2.55, 48));
+            v.push_back (s);
+        }
+
+        return v;
+    }
+
+    bool renderScenario (const Scenario& s, const juce::File& dir, double sampleRate, juce::String& error)
+    {
+        const int totalSamples = static_cast<int> (std::lround (s.seconds * sampleRate));
+        std::vector<float> rendered (static_cast<size_t> (totalSamples), 0.0f);
+
+        sh101::Engine engine;
+        const int block = juce::jmax (32, s.blockSize);
+        engine.prepare (sampleRate, block);
+        engine.reset();
+
+        auto events = s.events;
+        std::stable_sort (events.begin(), events.end(),
+                          [] (const sh101::MidiEvent& a, const sh101::MidiEvent& b)
+                          { return a.sampleOffset < b.sampleOffset; });
+
+        juce::AudioBuffer<float> buffer (1, block);
+        std::vector<sh101::MidiEvent> blockEvents;
+        blockEvents.reserve (64);
+
+        size_t nextEvent = 0;
+        for (int start = 0; start < totalSamples; start += block)
+        {
+            const int n = juce::jmin (block, totalSamples - start);
+            sh101::SynthParams p = s.params;
+            if (s.automation)
+                s.automation (p, static_cast<double> (start) / sampleRate);
+
+            blockEvents.clear();
+            while (nextEvent < events.size() && events[nextEvent].sampleOffset < start + n)
+            {
+                if (events[nextEvent].sampleOffset >= start)
+                {
+                    auto e = events[nextEvent];
+                    e.sampleOffset -= start;
+                    blockEvents.push_back (e);
+                }
+                ++nextEvent;
+            }
+
+            engine.processBlock (nullptr, buffer.getWritePointer (0), n,
+                                 blockEvents.empty() ? nullptr : blockEvents.data(),
+                                 static_cast<int> (blockEvents.size()), p);
+
+            std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + n,
+                       rendered.begin() + start);
+        }
+
+        const juce::File outFile = dir.getChildFile (juce::String (s.name) + ".wav");
+        outFile.deleteFile();
+        auto stream = std::make_unique<juce::FileOutputStream> (outFile);
+        if (! stream->openedOk())
+        {
+            error = "Cannot open " + outFile.getFullPathName();
+            return false;
+        }
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer (
+            wav.createWriterFor (stream.release(), sampleRate, 1, 24, {}, 0));
+        if (writer == nullptr)
+        {
+            error = "Cannot create WAV writer for " + outFile.getFullPathName();
