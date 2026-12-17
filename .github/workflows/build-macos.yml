@@ -21,6 +21,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Reassemble split source parts
+        run: |
+          set -euo pipefail
+          for p in Source/DSP/SH101Engine.h Source/PluginProcessor.cpp Source/PluginEditor.cpp Tests/RenderHarness.cpp Tests/PluginSmoke.cpp; do
+            if ls "$p".part* >/dev/null 2>&1; then
+              cat "$p".part* > "$p"
+              echo "Reassembled $p ($(wc -c < "$p") bytes)"
+            fi
+          done
+
       - name: Prepare tools and log folder
         run: |
           set -euo pipefail
