@@ -1,0 +1,241 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+#include <cmath>
+
+namespace
+{
+    constexpr float kBendRangeSemitones[] = { 2.0f, 3.0f, 4.0f, 5.0f, 7.0f, 12.0f };
+    constexpr double kBeatsPerStep[] = { 1.0, 0.5, 0.25, 1.0 / 3.0, 1.0 / 6.0 };
+
+    inline float valueOr (const std::atomic<float>* p, float fallback) noexcept
+    {
+        return p != nullptr ? p->load (std::memory_order_relaxed) : fallback;
+    }
+}
+
+SH101CloneAudioProcessor::SH101CloneAudioProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "SH101Clone", createParameterLayout())
+{
+    cacheParameterPointers();
+}
+
+SH101CloneAudioProcessor::~SH101CloneAudioProcessor() = default;
+
+juce::AudioProcessorValueTreeState::ParameterLayout SH101CloneAudioProcessor::createParameterLayout()
+{
+    return createSH101ParameterLayout();
+}
+
+void SH101CloneAudioProcessor::cacheParameterPointers()
+{
+    auto get = [this] (const char* id) { return apvts.getRawParameterValue (id); };
+
+    cached.vcoRange       = get (ParamIDs::vcoRange);
+    cached.vcoTune        = get (ParamIDs::vcoTune);
+    cached.vcoPulseWidth  = get (ParamIDs::vcoPulseWidth);
+    cached.pwmMode        = get (ParamIDs::pwmMode);
+    cached.subMode        = get (ParamIDs::subMode);
+    cached.drift          = get (ParamIDs::drift);
+    cached.noiseColor     = get (ParamIDs::noiseColor);
+    cached.mixPulse       = get (ParamIDs::mixPulse);
+    cached.mixSaw         = get (ParamIDs::mixSaw);
+    cached.mixSub         = get (ParamIDs::mixSub);
+    cached.mixNoise       = get (ParamIDs::mixNoise);
+    cached.filterCutoff   = get (ParamIDs::filterCutoff);
+    cached.filterRes      = get (ParamIDs::filterRes);
+    cached.filterEnvAmt   = get (ParamIDs::filterEnvAmt);
+    cached.filterLfoAmt   = get (ParamIDs::filterLfoAmt);
+    cached.filterKeyTrack = get (ParamIDs::filterKeyTrack);
+    cached.filterDrive    = get (ParamIDs::filterDrive);
+    cached.filterBassComp = get (ParamIDs::filterBassComp);
+    cached.envAttack      = get (ParamIDs::envAttack);
+    cached.envDecay       = get (ParamIDs::envDecay);
+    cached.envSustain     = get (ParamIDs::envSustain);
+    cached.envRelease     = get (ParamIDs::envRelease);
+    cached.vcaMode        = get (ParamIDs::vcaMode);
+    cached.lfoRate        = get (ParamIDs::lfoRate);
+    cached.lfoWave        = get (ParamIDs::lfoWave);
+    cached.lfoPitch       = get (ParamIDs::lfoPitch);
+    cached.lfoFilter      = get (ParamIDs::lfoFilter);
+    cached.glideTime      = get (ParamIDs::glideTime);
+    cached.monoMode       = get (ParamIDs::monoMode);
+    cached.bendRange      = get (ParamIDs::bendRange);
+    cached.masterVolume   = get (ParamIDs::masterVolume);
+    cached.arpOn          = get (ParamIDs::arpOn);
+    cached.arpMode        = get (ParamIDs::arpMode);
+    cached.arpRate        = get (ParamIDs::arpRate);
+    cached.arpOctaves     = get (ParamIDs::arpOctaves);
+    cached.arpGate        = get (ParamIDs::arpGate);
+}
+
+sh101::SynthParams SH101CloneAudioProcessor::readParameters() const noexcept
+{
+    auto value = [] (const std::atomic<float>* p) noexcept { return p != nullptr ? p->load (std::memory_order_relaxed) : 0.0f; };
+
+    sh101::SynthParams s;
+    // Choice parameters are stored as indices; selecting the real value with
+    // load() avoids the 0..1 normalisation of operator*.
+    const float rangeIndex = value (cached.vcoRange);
+    s.rangeOctaves = juce::jlimit (0.0f, 3.0f, rangeIndex) - 1.0f; // 16', 8', 4', 2'
+    s.tuneCents = value (cached.vcoTune);
+    s.pulseWidthPwm = value (cached.vcoPulseWidth);
+    s.pwmMode = static_cast<int> (std::lround (value (cached.pwmMode)));
+    s.subMode = static_cast<int> (std::lround (value (cached.subMode)));
+    s.drift = value (cached.drift);
+    s.noiseColor = value (cached.noiseColor);
+
+    s.pulseLevel = value (cached.mixPulse);
+    s.sawLevel = value (cached.mixSaw);
+    s.subLevel = value (cached.mixSub);
+    s.noiseLevel = value (cached.mixNoise);
+
+    s.cutoffHz = value (cached.filterCutoff);
+    s.resonance = value (cached.filterRes);
+    s.filterEnvAmt = value (cached.filterEnvAmt);
+    s.filterLfoAmt = value (cached.filterLfoAmt);
+    s.keyTrack = value (cached.filterKeyTrack);
+    s.filterDrive = value (cached.filterDrive);
+    s.bassComp = value (cached.filterBassComp);
+
+    s.attackSeconds = value (cached.envAttack);
+    s.decaySeconds = value (cached.envDecay);
+    s.sustain = value (cached.envSustain);
+    s.releaseSeconds = value (cached.envRelease);
+    s.vcaMode = static_cast<int> (std::lround (value (cached.vcaMode)));
+
+    s.lfoRateHz = value (cached.lfoRate);
+    s.lfoWave = static_cast<int> (std::lround (value (cached.lfoWave)));
+    s.lfoPitchDepth = value (cached.lfoPitch);
+    s.lfoFilterDepth = value (cached.lfoFilter);
+
+    s.glideSeconds = value (cached.glideTime);
+    s.monoMode = static_cast<int> (std::lround (value (cached.monoMode)));
+    const int bendIndex = juce::jlimit (0, 5, static_cast<int> (std::lround (value (cached.bendRange))));
+    s.bendSemitones = kBendRangeSemitones[bendIndex];
+    s.masterGainDb = value (cached.masterVolume);
+    return s;
+}
+
+void SH101CloneAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    // Keep getSampleRate()/getBlockSize() valid even for simple hosts and
+    // offline callers that do not call setRateAndBufferSizeDetails themselves.
+    setRateAndBufferSizeDetails (sampleRate, samplesPerBlock);
+    const int block = juce::jmax (32, samplesPerBlock);
+    engine.prepare (sampleRate, block);
+    monoBuffer.setSize (1, block, false, true, true);
+    scopeBuffer.clear();
+    outputMeter.store (0.0f, std::memory_order_relaxed);
+
+    clearHeldNotes();
+    arpCursor = 0;
+    arpActiveNote = -1;
+    arpNextStepCountdown = 0.0;
+    arpGateCountdown = 0.0;
+    arpLastStepSamples = 0;
+    arpWasEnabled = false;
+
+    setLatencySamples (engine.getLatencySamples());
+}
+
+void SH101CloneAudioProcessor::releaseResources()
+{
+    engine.reset();
+}
+
+bool SH101CloneAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    return layouts.getMainInputChannelSet().isDisabled()
+           && (out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo());
+}
+
+// =============================================================================
+// Arpeggiator helpers
+// =============================================================================
+void SH101CloneAudioProcessor::addHeldNote (int note) noexcept
+{
+    note = juce::jlimit (0, 127, note);
+    for (int i = 0; i < heldCount; ++i)
+        if (heldNotes[i] == note)
+            return;
+    if (heldCount < kMaxHeldNotes)
+        heldNotes[heldCount++] = note;
+
+    // Insertion sort, ascending. Fixed-size and allocation-free.
+    for (int i = heldCount - 1; i > 0 && heldNotes[i - 1] > heldNotes[i]; --i)
+        std::swap (heldNotes[i - 1], heldNotes[i]);
+}
+
+void SH101CloneAudioProcessor::removeHeldNote (int note) noexcept
+{
+    for (int i = 0; i < heldCount; ++i)
+    {
+        if (heldNotes[i] == note)
+        {
+            for (int j = i; j + 1 < heldCount; ++j)
+                heldNotes[j] = heldNotes[j + 1];
+            --heldCount;
+            return;
+        }
+    }
+}
+
+void SH101CloneAudioProcessor::clearHeldNotes() noexcept
+{
+    heldCount = 0;
+}
+
+int SH101CloneAudioProcessor::buildArpSequence (int* dest, int octaves) const noexcept
+{
+    int n = 0;
+    for (int oct = 0; oct < octaves; ++oct)
+    {
+        for (int i = 0; i < heldCount && n < 48; ++i)
+        {
+            const int note = heldNotes[i] + 12 * oct;
+            if (note <= 127)
+                dest[n++] = note;
+        }
+    }
+    return n;
+}
+
+int SH101CloneAudioProcessor::pickArpNote (const int* sequence, int sequenceLength, int mode, int& cursor) noexcept
+{
+    if (sequenceLength <= 0)
+        return -1;
+
+    const int cycleLength = (mode == 2 && sequenceLength > 2) ? (2 * sequenceLength - 2) : sequenceLength;
+    cursor %= cycleLength;
+    if (cursor < 0)
+        cursor += cycleLength;
+
+    int index;
+    if (mode == 2)
+        index = cursor < sequenceLength ? cursor : (2 * sequenceLength - 2 - cursor);
+    else if (mode == 3)
+    {
+        arpRngState ^= arpRngState << 13;
+        arpRngState ^= arpRngState >> 17;
+        arpRngState ^= arpRngState << 5;
+        index = static_cast<int> (arpRngState % static_cast<uint32_t> (sequenceLength));
+    }
+    else
+        index = cursor;
+
+    ++cursor;
+    if (cursor >= cycleLength)
+        cursor = 0;
+
+    if (mode == 1) // down
+        return sequence[sequenceLength - 1 - (index % sequenceLength)];
+    return sequence[index];
+}
+
+int SH101CloneAudioProcessor::buildArpEvents (const sh101::MidiEvent* raw, int rawCount, int numSamples,
+                                              double bpm, double sr, bool arpEnabled,
+                                              sh101::MidiEvent* out, int maxOut) noexcept
+{
