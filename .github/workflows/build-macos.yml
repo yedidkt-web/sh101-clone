@@ -63,6 +63,13 @@ jobs:
           set -o pipefail
           bash scripts/build_macos.sh 2>&1 | tee artifacts/ci/build_macos.log
 
+      - name: Annotate build error lines
+        if: steps.build.outcome == 'failure'
+        run: |
+          grep -nE "(error:|fatal error:|CMake Error|FAILED:|Undefined symbols|ld: |clang: error)" artifacts/ci/build_macos.log \
+            | head -60 | while IFS= read -r line; do echo "::error::$line"; done
+          true
+
       - name: Check universal architectures
         id: arch
         if: steps.build.outcome == 'success'
