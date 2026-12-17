@@ -63,13 +63,6 @@ jobs:
           set -o pipefail
           bash scripts/build_macos.sh 2>&1 | tee artifacts/ci/build_macos.log
 
-      - name: Annotate build error lines
-        if: steps.build.outcome == 'failure'
-        run: |
-          grep -nE "(error:|fatal error:|CMake Error|FAILED:|Undefined symbols|ld: |clang: error)" artifacts/ci/build_macos.log \
-            | head -60 | while IFS= read -r line; do echo "::error::$line"; done
-          true
-
       - name: Check universal architectures
         id: arch
         if: steps.build.outcome == 'success'
@@ -118,6 +111,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
+          "$PLUGINVAL" --version | tee artifacts/ci/pluginval_version.log
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --verbose \
             "$HOME/Library/Audio/Plug-Ins/VST3/SH-101 Clone.vst3" \
             2>&1 | tee artifacts/ci/pluginval_vst3.log
@@ -160,7 +154,7 @@ jobs:
           retention-days: 14
 
       - name: Upload built VST3 and AU as artifacts
-        if: steps.package.outcome == 'success'
+        if: steps.build-macos.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: macos-vst3-au-plugins
