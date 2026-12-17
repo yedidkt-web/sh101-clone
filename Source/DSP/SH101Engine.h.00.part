@@ -1,0 +1,295 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+// =============================================================================
+// SH-101 style mono synth engine.
+//
+// This file has no JUCE plugin dependencies: the VST3/AU wrapper and the
+// offline render harness both feed the same SH101Engine.
+//
+// Signal path (all nonlinear DSP runs at 4x oversampling):
+//   VCO (PolyBLEP saw + pulse, PWM, analog drift, noise)
+//     + 4013-style sub oscillator (derived from VCO wrap counter)
+//     -> source mixer -> DC blocker
+//     -> 4-pole zero-delay-feedback ladder filter with per-stage tanh
+//        compression, tanh feedback limiter and bass compensation
+//     -> VCA (shared ADSR or fast gate) -> output saturation -> master gain
+// =============================================================================
+
+namespace sh101
+{
+
+constexpr int kOversamplingFactor = 4;   // JUCE exponent 2 => 4x
+constexpr int kOsFactor           = 1 << kOversamplingFactor;
+constexpr int kMaxMidiEvents      = 512;
+
+struct SynthParams
+{
+    // VCO
+    float rangeOctaves   = 0.0f;      // -1, 0, +1, +2 (16', 8', 4', 2')
+    float tuneCents      = 0.0f;
+    float pulseWidthPwm  = 0.50f;     // manual width in MAN, depth 0..1 in LFO/ENV modes
+    int   pwmMode        = 0;         // 0 MAN, 1 LFO, 2 ENV
+    int   subMode        = 0;         // 0 -1oct sq, 1 -2oct sq, 2 -2oct pulse 25%, 3 -1oct pulse 25%
+    float drift          = 0.35f;
+    float noiseColor     = 0.15f;     // 0 white .. 1 pink
+
+    // Source mixer
+    float pulseLevel     = 0.0f;
+    float sawLevel       = 0.85f;
+    float subLevel       = 0.55f;
+    float noiseLevel     = 0.0f;
+
+    // Filter
+    float cutoffHz       = 900.0f;
+    float resonance      = 0.30f;     // 0 .. 1.05 (>= 1 self-oscillates)
+    float filterEnvAmt   = 0.45f;     // -1 .. 1
+    float filterLfoAmt   = 0.0f;      // 0 .. 1
+    float keyTrack       = 0.50f;     // 0 .. 1
+    float filterDrive    = 0.25f;     // 0 .. 1
+    float bassComp       = 0.85f;     // 0 .. 1
+
+    // Envelope / VCA
+    float attackSeconds  = 0.003f;
+    float decaySeconds   = 0.35f;
+    float sustain        = 0.65f;
+    float releaseSeconds = 0.15f;
+    int   vcaMode        = 0;         // 0 ENV, 1 GATE
+
+    // LFO
+    float lfoRateHz      = 4.0f;
+    int   lfoWave        = 0;         // 0 tri, 1 square, 2 S&H random, 3 noise
+    float lfoPitchDepth  = 0.0f;      // 0 .. 1 (max +/- 2 semitones)
+    float lfoFilterDepth = 0.0f;      // 0 .. 1 (max +/- 3 octaves)
+
+    // Glide / bend / mono
+    float glideSeconds   = 0.0f;
+    int   monoMode       = 0;         // 0 legato, 1 retrigger
+    float bendSemitones  = 2.0f;      // +/- semitone range
+
+    // Output
+    float masterGainDb   = -6.0f;
+};
+
+struct MidiEvent
+{
+    enum class Type : int { noteOn = 0, noteOff, pitchBend, allNotesOff, allSoundOff };
+
+    int   sampleOffset = 0;
+    Type  type         = Type::noteOn;
+    int   note         = 60;
+    float velocity     = 1.0f;
+    float bend         = 0.0f;        // -1 .. +1 for pitchBend
+};
+
+struct PreparedParams
+{
+    float rangeOctaves = 0.0f;
+    float tuneCents = 0.0f;
+    float manualPw = 0.5f;
+    float pwmDepth = 0.5f;
+    int   pwmMode = 0;
+    int   subMode = 0;
+    float drift = 0.35f;
+    float noiseColor = 0.15f;
+
+    float pulseGain = 0.0f;
+    float sawGain = 0.0f;
+    float subGain = 0.0f;
+    float noiseGain = 0.0f;
+
+    float cutoffLog2 = 9.8f;
+    float resonance = 0.3f;
+    float filterEnvAmt = 0.0f;
+    float filterLfoAmt = 0.0f;
+    float keyTrack = 0.5f;
+    float preDrive = 1.0f;
+    float stageHeadroom = 14.0f;
+    float bassComp = 0.85f;
+
+    float sustain = 0.65f;
+    float attackCoef = 0.1f;
+    float decayCoef = 0.999f;
+    float releaseCoef = 0.999f;
+    int   vcaMode = 0;
+    float gateAttackCoef = 0.1f;
+    float gateReleaseCoef = 0.1f;
+
+    float lfoPhaseInc = 0.0f;
+    int   lfoWave = 0;
+    float lfoPitchSemis = 0.0f;
+    float lfoFilterOct = 0.0f;
+
+    float glideCoef = 1.0f;
+    int   monoMode = 0;
+    float bendSemitones = 2.0f;
+    float masterGain = 0.5f;
+};
+
+struct VoiceState
+{
+    // --- note / gate state ---
+    int   noteStack[16] {};
+    int   stackCount = 0;
+    int   currentNote = 60;
+    bool  gateOn = false;
+    double targetLogHz = 4.8;          // natural log of target frequency
+    double glideLogHz = 4.8;
+
+    // --- envelope ---
+    enum class EnvStage { idle = 0, attack, decay, release };
+    EnvStage envStage = EnvStage::idle;
+    float envValue = 0.0f;
+    float gateSmooth = 0.0f;
+
+    // --- VCO ---
+    float phase = 0.0f;
+    uint32_t wrapCounter = 0;
+    float noiseLp = 0.0f;
+    float pink0 = 0.0f, pink1 = 0.0f, pink2 = 0.0f;
+
+    // --- analog drift / noise RNG ---
+    uint32_t rngState = 0x101c0de5u;
+    uint32_t lfoRngState = 0x51f15e0du;
+    float slowPitch = 0.0f, fastPitch = 0.0f, slowPw = 0.0f;
+
+    // --- modulation ---
+    float lfoPhase = 0.0f;
+    float lfoNoiseLp = 0.0f;
+    float lfoSh = 0.0f;
+    float lastLfo = 0.0f;
+    float cutoffLog2Smooth = 9.8f;
+    float kSmooth = 1.2f;
+
+    // --- filter / DC blocker ---
+    float dcX1 = 0.0f;
+    float dcY = 0.0f;
+    float s[4] {};
+    float d[4] {};
+    float outPrev = 0.0f;
+    float outPrevSmoothed = 0.0f;
+};
+
+struct OutputMeters
+{
+    float peak = 0.0f;
+    float rms = 0.0f;
+};
+
+// -----------------------------------------------------------------------------
+// 4-pole zero-delay-feedback ladder filter.
+//
+// Four trapezoidal one-pole OTA stages with tanh compression on each stage's
+// differential input, a tanh limiter in the feedback path, and the nonlinear
+// feedback solved with Newton iterations (no one-sample delay in the loop).
+// Small-signal response: H(s) = 1 / ((1 + s)^4 + k), k = 4 * resonance.
+// This is the IR3109-style 24 dB/oct low-pass topology used by the SH-101,
+// adapted into a musical, stable digital model.
+// -----------------------------------------------------------------------------
+struct LadderFilter
+{
+    static constexpr float kMaxG = 8.0f;
+
+    static inline float fastTanh (float x) noexcept
+    {
+        // Pade approximant, clamped where tanh is already +/-1 to within 1e-5.
+        // tanh(x) ~ x * (27 + x^2) / (27 + 9 x^2), valid and monotonic.
+        if (x > 3.0f)  return 1.0f;
+        if (x < -3.0f) return -1.0f;
+        const float x2 = x * x;
+        return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    }
+
+    static inline float tanhDeriv (float x) noexcept
+    {
+        // d/dx of the clamped Pade tanh used above.
+        if (std::abs (x) >= 3.0f) return 0.0f;
+        const float x2 = x * x;
+        const float num = 27.0f + x2;
+        const float den = 27.0f + 9.0f * x2;
+        const float d = (num + 2.0f * x2) / den - num * (18.0f * x2) / (den * den);
+        return std::max (0.0f, d);
+    }
+
+    static inline float slope (float v) noexcept
+    {
+        if (std::abs (v) < 1.0e-4f)
+            return 1.0f;
+        return fastTanh (v) / v;
+    }
+
+    // Solves z = C + E * tanh(z) with Newton's method. Negative feedback has
+    // E <= 0, so the derivative 1 - E * tanh'(z) is >= 1 and the root is unique.
+    static inline float solveLimiter (float C, float E, float guess) noexcept
+    {
+        float z = guess;
+        for (int it = 0; it < 3; ++it)
+        {
+            const float f  = z - C - E * fastTanh (z);
+            const float fp = 1.0f - E * tanhDeriv (z);
+            z -= f / fp;
+        }
+        return z;
+    }
+
+    float s[4] {};
+    float d[4] {};
+    float outPrev = 0.0f;
+
+    void reset() noexcept
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            s[i] = 0.0f;
+            d[i] = 0.0f;
+        }
+        outPrev = 0.0f;
+    }
+
+    // x: filter input, g: tan(pi fc / fs), k: feedback gain (4 = oscillation edge),
+    // stageHeadroom: smaller = more per-stage compression.
+    inline float process (float x, float g, float k, float stageHeadroom) noexcept
+    {
+        g = juce::jlimit (1.0e-5f, kMaxG, g);
+        const float invH = 1.0f / stageHeadroom;
+
+        float a[4], b[4];
+        for (int i = 0; i < 4; ++i)
+        {
+            const float gt  = g * slope (d[i] * invH);
+            const float den = 1.0f / (1.0f + gt);
+            a[i] = gt * den;
+            b[i] = s[i] * den;
+        }
+
+        float A = a[0];
+        float B = b[0];
+        for (int i = 1; i < 4; ++i)
+        {
+            B = a[i] * B + b[i];
+            A *= a[i];
+        }
+
+        const float out = solveLimiter (A * x + B, -A * k, outPrev);
+        const float u = x - k * fastTanh (out);
+
+        float prev = u;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float y = a[i] * prev + b[i];
+            d[i] = prev - y;
+            s[i] = 2.0f * y - s[i];
+            prev = y;
+        }
+
+        outPrev = prev;
+
+        // Flush denormals; keeps CPU predictable during long silent tails.
