@@ -1,0 +1,60 @@
+            return false;
+        }
+
+        // Write in modest chunks (the plug-in latency is included in the files;
+        // the analysis script accounts for onsets and skips the first few ms).
+        int pos = 0;
+        while (pos < totalSamples)
+        {
+            const int n = juce::jmin (4096, totalSamples - pos);
+            juce::AudioBuffer<float> chunk (1, n);
+            std::copy (rendered.begin() + pos, rendered.begin() + pos + n, chunk.getWritePointer (0));
+            if (! writer->writeFromAudioSampleBuffer (chunk, 0, n))
+            {
+                error = "WAV write failed for " + outFile.getFullPathName();
+                return false;
+            }
+            pos += n;
+        }
+        writer.reset();
+        return true;
+    }
+}
+
+int main (int argc, char** argv)
+{
+    const juce::File projectDir = juce::File::getCurrentWorkingDirectory();
+    const juce::File outDir = argc > 1 ? juce::File (juce::String (argv[1]))
+                                        : projectDir.getChildFile ("artifacts").getChildFile ("audio");
+    if (! outDir.exists())
+        outDir.createDirectory();
+
+    double sampleRate = 48000.0;
+    if (argc > 2)
+        sampleRate = juce::String (argv[2]).getDoubleValue();
+    if (sampleRate < 22050.0 || sampleRate > 192000.0)
+        sampleRate = 48000.0;
+
+    std::printf ("SH101Render: sample rate %.0f Hz, %d-bit WAV, output %s\n",
+                 sampleRate, 24, outDir.getFullPathName().toRawUTF8());
+
+    const auto scenarios = buildScenarios();
+    int failed = 0;
+    for (const auto& s : scenarios)
+    {
+        juce::String error;
+        if (! renderScenario (s, outDir, sampleRate, error))
+        {
+            std::fprintf (stderr, "FAILED %s: %s\n", s.name.c_str(), error.toRawUTF8());
+            ++failed;
+        }
+        else
+        {
+            std::printf ("  wrote %s.wav (%.2f s)\n", s.name.c_str(), s.seconds);
+        }
+    }
+
+    std::printf ("SH101Render: %d/%d scenarios written\n",
+                 static_cast<int> (scenarios.size()) - failed, static_cast<int> (scenarios.size()));
+    return failed == 0 ? 0 : 1;
+}
