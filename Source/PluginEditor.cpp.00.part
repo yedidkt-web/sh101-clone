@@ -1,0 +1,177 @@
+#include "PluginEditor.h"
+#include "PluginProcessor.h"
+
+#include <array>
+#include <cmath>
+
+namespace
+{
+    // Panel palette (vintage silver-blue grey with classic colour-block sections).
+    const juce::Colour kInk          { 0xff18232a };
+    const juce::Colour kCream        { 0xfff2ead6 };
+    const juce::Colour kPanelTop     { 0xffb9c3c6 };
+    const juce::Colour kPanelBottom  { 0xff8e9da6 };
+    const juce::Colour kHeaderTop    { 0xff202d36 };
+    const juce::Colour kHeaderBottom { 0xff121a20 };
+
+    const juce::Colour kLfoColour    { 0xffd79aa0 };
+    const juce::Colour kVcoColour    { 0xffd8c38b };
+    const juce::Colour kMixColour    { 0xffc8cc9c };
+    const juce::Colour kFilterColour { 0xff9bb5ca };
+    const juce::Colour kEnvColour    { 0xff9fc0a9 };
+    const juce::Colour kGlideColour  { 0xffb7abc8 };
+    const juce::Colour kArpColour    { 0xffcbb696 };
+    const juce::Colour kOutColour    { 0xffa7b8c0 };
+
+    const juce::Colour kLfoAccent    { 0xff8f2f47 };
+    const juce::Colour kVcoAccent    { 0xff7a5a1f };
+    const juce::Colour kMixAccent    { 0xff5c6220 };
+    const juce::Colour kFilterAccent { 0xff1f4f73 };
+    const juce::Colour kEnvAccent    { 0xff256148 };
+    const juce::Colour kGlideAccent  { 0xff51407a };
+    const juce::Colour kArpAccent    { 0xff7b4a24 };
+    const juce::Colour kOutAccent    { 0xff2f4b58 };
+
+    juce::Font panelFont (float height, bool bold = false)
+    {
+        // Helvetica Neue is the intended Mac look; Linux test machines have
+        // DejaVu Sans as the reliable system face.
+       #if JUCE_MAC || JUCE_IOS
+        static constexpr const char* family = "Helvetica Neue";
+       #else
+        static constexpr const char* family = "DejaVu Sans";
+       #endif
+        return juce::Font (juce::FontOptions (family, height,
+                                              bold ? juce::Font::bold : juce::Font::plain));
+    }
+}
+
+// =============================================================================
+// Look and feel: rotary knobs, SH-101 style faders, combo boxes and toggles.
+// =============================================================================
+class SH101CloneAudioProcessorEditor::LookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    LookAndFeel()
+    {
+        setColour (juce::ResizableWindow::backgroundColourId, juce::Colour (0xff141b20));
+        setColour (juce::Label::textColourId, kInk);
+        setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff202a31));
+        setColour (juce::ComboBox::textColourId, kCream);
+        setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff0e151a));
+        setColour (juce::ComboBox::arrowColourId, kCream);
+        setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff1d272e));
+        setColour (juce::PopupMenu::textColourId, kCream);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff51748a));
+        setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+        setColour (juce::ToggleButton::textColourId, kCream);
+    }
+
+    juce::Font getLabelFont (juce::Label&) override       { return panelFont (10.0f, true); }
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return panelFont (10.5f, true); }
+    juce::Font getPopupMenuFont() override                { return panelFont (12.0f, false); }
+
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
+                           juce::Slider& slider) override
+    {
+        const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
+        const auto bounds = juce::Rectangle<float> (static_cast<float> (x), static_cast<float> (y),
+                                                    static_cast<float> (width), static_cast<float> (height));
+        const float cx = bounds.getCentreX();
+        const float cy = bounds.getCentreY();
+        const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f - 2.0f;
+        const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+
+        // Tick ring.
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float a = rotaryStartAngle + (rotaryEndAngle - rotaryStartAngle) * static_cast<float> (i) / 10.0f;
+            const float r1 = radius * 0.94f;
+            const float r2 = radius * (i == 0 || i == 5 || i == 10 ? 0.82f : 0.86f);
+            g.setColour (juce::Colours::black.withAlpha (0.42f));
+            g.drawLine (cx + std::sin (a) * r1, cy - std::cos (a) * r1,
+                        cx + std::sin (a) * r2, cy - std::cos (a) * r2,
+                        (i == 5) ? 1.8f : 1.1f);
+        }
+
+        // Track and value arcs.
+        const float trackR = radius * 0.73f;
+        juce::Path track;
+        track.addCentredArc (cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+        g.setColour (juce::Colour (0xff1a2227).withAlpha (0.72f));
+        g.strokePath (track, juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        juce::Path valueArc;
+        valueArc.addCentredArc (cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, angle, true);
+        g.setColour (accent);
+        g.strokePath (valueArc, juce::PathStrokeType (3.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // Knob shadow and body.
+        const float bodyR = radius * 0.60f;
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillEllipse (cx - bodyR, cy - bodyR + 2.0f, bodyR * 2.0f, bodyR * 2.0f);
+
+        juce::ColourGradient body (juce::Colour (0xff515b61), cx - bodyR * 0.35f, cy - bodyR * 0.65f,
+                                   juce::Colour (0xff11171b), cx + bodyR * 0.45f, cy + bodyR * 0.75f, false);
+        body.addColour (0.52, juce::Colour (0xff262f35));
+        g.setGradientFill (body);
+        g.fillEllipse (cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f);
+
+        g.setColour (juce::Colour (0xffaeb9bd).withAlpha (0.85f));
+        g.drawEllipse (cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.4f);
+
+        // Pointer.
+        const float sinA = std::sin (angle);
+        const float cosA = std::cos (angle);
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.drawLine (cx + sinA * bodyR * 0.28f + 1.0f, cy - cosA * bodyR * 0.28f + 1.0f,
+                    cx + sinA * bodyR * 0.80f + 1.0f, cy - cosA * bodyR * 0.80f + 1.0f, 3.2f);
+        g.setColour (kCream);
+        g.drawLine (cx + sinA * bodyR * 0.28f, cy - cosA * bodyR * 0.28f,
+                    cx + sinA * bodyR * 0.80f, cy - cosA * bodyR * 0.80f, 2.0f);
+
+        // Small centre cap.
+        g.setColour (juce::Colour (0xff0d1215).withAlpha (0.85f));
+        g.fillEllipse (cx - bodyR * 0.14f, cy - bodyR * 0.14f, bodyR * 0.28f, bodyR * 0.28f);
+    }
+
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPos, float minSliderPos, float maxSliderPos,
+                           const juce::Slider::SliderStyle style, juce::Slider& slider) override
+    {
+        if (style != juce::Slider::LinearVertical)
+        {
+            juce::LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos, minSliderPos,
+                                                    maxSliderPos, style, slider);
+            return;
+        }
+
+        const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
+        const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
+        const float top = static_cast<float> (y) + 5.0f;
+        const float bottom = static_cast<float> (y + height) - 5.0f;
+
+        // Track groove.
+        const float grooveW = 9.0f;
+        juce::Rectangle<float> groove (cx - grooveW * 0.5f, top, grooveW, bottom - top);
+        g.setColour (juce::Colours::black.withAlpha (0.30f));
+        g.fillRoundedRectangle (groove.expanded (2.0f).translated (1.0f, 1.5f), 5.0f);
+        juce::ColourGradient grooveGrad (juce::Colour (0xff1b2328), cx, top,
+                                         juce::Colour (0xff3b464c), cx, bottom, false);
+        g.setGradientFill (grooveGrad);
+        g.fillRoundedRectangle (groove, 3.0f);
+
+        // Scale ticks on both sides.
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float ty = top + (bottom - top) * static_cast<float> (i) / 10.0f;
+            const float len = (i == 0 || i == 5 || i == 10) ? 6.0f : 3.5f;
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.drawLine (cx - grooveW * 0.5f - 4.0f - len, ty, cx - grooveW * 0.5f - 4.0f, ty, 1.0f);
+            g.drawLine (cx + grooveW * 0.5f + 4.0f, ty, cx + grooveW * 0.5f + 4.0f + len, ty, 1.0f);
+        }
+
+        // Filled part below the cap.
+        const float clamped = juce::jlimit (top, bottom, sliderPos);
+        g.setColour (accent.withAlpha (0.75f));
