@@ -1,0 +1,143 @@
+            processed += chunk;
+        }
+    }
+
+    Voice& getVoice() noexcept { return voice; }
+    const Voice& getVoice() const noexcept { return voice; }
+
+private:
+    static inline float decibelsToGain (float db) noexcept
+    {
+        return db <= -100.0f ? 0.0f : std::pow (10.0f, db / 20.0f);
+    }
+
+    PreparedParams prepareParams (const SynthParams& s) const noexcept
+    {
+        PreparedParams p;
+        p.rangeOctaves = s.rangeOctaves;
+        p.tuneCents = s.tuneCents;
+        p.manualPw = juce::jlimit (0.05f, 0.95f, s.pulseWidthPwm);
+        p.pwmDepth = juce::jlimit (0.0f, 1.0f, (s.pulseWidthPwm - 0.05f) / 0.90f);
+        p.pwmMode = s.pwmMode;
+        p.subMode = juce::jlimit (0, 3, s.subMode);
+        p.drift = juce::jlimit (0.0f, 1.0f, s.drift);
+        p.noiseColor = juce::jlimit (0.0f, 1.0f, s.noiseColor);
+
+        // Source calibration: a full saw alone reaches about -6 dBFS peak with
+        // the VCA and master at unity. Sub and noise are balanced against it.
+        p.pulseGain = juce::jlimit (0.0f, 1.0f, s.pulseLevel) * 0.50f;
+        p.sawGain   = juce::jlimit (0.0f, 1.0f, s.sawLevel)   * 0.55f;
+        p.subGain   = juce::jlimit (0.0f, 1.0f, s.subLevel)   * 0.55f;
+        p.noiseGain = juce::jlimit (0.0f, 1.0f, s.noiseLevel) * 0.55f;
+
+        p.cutoffLog2 = std::log2 (juce::jlimit (20.0f, 20000.0f, s.cutoffHz));
+        p.resonance = juce::jlimit (0.0f, 1.05f, s.resonance);
+        p.filterEnvAmt = juce::jlimit (-1.0f, 1.0f, s.filterEnvAmt);
+        p.filterLfoAmt = juce::jlimit (0.0f, 1.0f, s.filterLfoAmt);
+        p.keyTrack = juce::jlimit (0.0f, 1.0f, s.keyTrack);
+        const float drive = juce::jlimit (0.0f, 1.0f, s.filterDrive);
+        p.preDrive = 1.0f + 0.9f * drive;
+        p.stageHeadroom = 16.0f - 9.0f * drive;
+        p.bassComp = juce::jlimit (0.0f, 1.0f, s.bassComp);
+
+        const double sr = osSampleRate;
+        const float attack = juce::jlimit (0.0015f, 4.0f, s.attackSeconds);
+        const float decay = juce::jlimit (0.002f, 10.0f, s.decaySeconds);
+        const float release = juce::jlimit (0.002f, 10.0f, s.releaseSeconds);
+        p.sustain = juce::jlimit (0.0f, 1.0f, s.sustain);
+        // Time to peak = attack, time to settle = decay, time to -35 dB = release.
+        p.attackCoef = static_cast<float> (1.0 - std::exp (-1.0 / ((attack * 0.5) * sr)));
+        p.decayCoef = static_cast<float> (std::exp (-4.0 / (decay * sr)));
+        p.releaseCoef = static_cast<float> (std::exp (-4.0 / (release * sr)));
+        p.vcaMode = s.vcaMode;
+        p.gateAttackCoef = static_cast<float> (1.0 - std::exp (-1.0 / (0.0004 * sr)));
+        p.gateReleaseCoef = static_cast<float> (1.0 - std::exp (-1.0 / (0.0008 * sr)));
+
+        p.lfoPhaseInc = static_cast<float> (juce::jlimit (0.05, 50.0, static_cast<double> (s.lfoRateHz)) / sr);
+        p.lfoWave = juce::jlimit (0, 3, s.lfoWave);
+        p.lfoPitchSemis = juce::jlimit (0.0f, 1.0f, s.lfoPitchDepth) * 2.0f;
+        p.lfoFilterOct = juce::jlimit (0.0f, 1.0f, s.lfoFilterDepth) * 3.0f;
+
+        const float glide = juce::jlimit (0.0f, 2.5f, s.glideSeconds);
+        p.glideCoef = glide <= 0.0005f
+                          ? 1.0f
+                          : static_cast<float> (1.0 - std::exp (-3.0 / (glide * sr)));
+        p.monoMode = s.monoMode;
+        p.bendSemitones = juce::jlimit (0.0f, 24.0f, s.bendSemitones);
+        p.masterGain = decibelsToGain (juce::jlimit (-60.0f, 12.0f, s.masterGainDb));
+        return p;
+    }
+
+    void processChunk (float* output, int chunk, const MidiEvent* events, int numEvents,
+                       int blockOffset, const PreparedParams& pp)
+    {
+        // Copy silence into the base buffer: the VCO is the only source.
+        std::fill (baseBuffer.getWritePointer (0), baseBuffer.getWritePointer (0) + chunk, 0.0f);
+
+        juce::dsp::AudioBlock<float> baseBlock (baseBuffer.getArrayOfWritePointers(), 1,
+                                                static_cast<size_t> (chunk));
+        auto osBlock = oversampler.processSamplesUp (baseBlock);
+        float* os = osBlock.getChannelPointer (0);
+        const int osSamples = chunk * kOsFactor;
+
+        voice.setRangeForNoteOff (pp.rangeOctaves);
+
+        int ev = 0;
+        // Skip events before this chunk (handled in earlier chunks).
+        while (ev < numEvents && events[ev].sampleOffset < blockOffset)
+            ++ev;
+
+        for (int i = 0; i < chunk; ++i)
+        {
+            const int absoluteSample = blockOffset + i;
+            while (ev < numEvents && events[ev].sampleOffset <= absoluteSample)
+            {
+                applyEvent (events[ev], pp);
+                ++ev;
+            }
+
+            const int osBase = i * kOsFactor;
+            for (int k = 0; k < kOsFactor; ++k)
+                os[osBase + k] = voice.process (pp);
+        }
+
+        oversampler.processSamplesDown (baseBlock);
+        // Final base-rate safety clamp. The half-band downsampling filter can
+        // overshoot on an extreme, hard-limited signal, so the same +/-
+        // 0.97 ceiling is applied after decimation, before the host sees it.
+        float* down = baseBlock.getChannelPointer (0);
+        for (int i = 0; i < chunk; ++i)
+            down[i] = 0.97f * LadderFilter::fastTanh (down[i] * (1.0f / 0.97f));
+        std::copy (down, down + chunk, output);
+    }
+
+    void applyEvent (const MidiEvent& e, const PreparedParams& p) noexcept
+    {
+        switch (e.type)
+        {
+            case MidiEvent::Type::noteOn:  voice.noteOn (e.note, e.velocity, p); break;
+            case MidiEvent::Type::noteOff: voice.noteOff (e.note); break;
+            case MidiEvent::Type::pitchBend: voice.setPitchBend (e.bend); break;
+            case MidiEvent::Type::allNotesOff: voice.allNotesOff(); break;
+            case MidiEvent::Type::allSoundOff: voice.allSoundOff(); break;
+        }
+    }
+
+    juce::dsp::Oversampling<float> oversampler;
+    juce::AudioBuffer<float> baseBuffer;
+    juce::AudioBuffer<float> osBuffer;
+    Voice voice;
+
+    double sampleRate = 48000.0;
+    double osSampleRate = 192000.0;
+    int maxBlock = 512;
+    bool wasPrepared = false;
+};
+
+// Small helper for host BPM detection. Returns 120 when the host gives no tempo.
+inline double bpmOrDefault (double bpm) noexcept
+{
+    return (bpm > 20.0 && bpm < 400.0) ? bpm : 120.0;
+}
+
+} // namespace sh101
