@@ -1,4 +1,4 @@
-        g.fillRoundedRectangle (cx - 1.8f, clamped, 3.6f, juce::jmax (0.0f, bottom - clamped), 1.8f);
+ g.fillRoundedRectangle (cx - 1.8f, clamped, 3.6f, juce::jmax (0.0f, bottom - clamped), 1.8f);
 
         // SH-101 style fader cap.
         const float capW = juce::jmin (static_cast<float> (width) - 8.0f, 31.0f);
@@ -188,3 +188,4 @@ public:
         // Tiny output meter on the right.
         const auto meter = screen.removeFromRight (static_cast<float> (meterW));
         const float level = juce::jlimit (0.0f, 1.0f, processor.getOutputMeter());
+        const float levelDb = juce::Decibels::gainToDecibels (level, -60.0

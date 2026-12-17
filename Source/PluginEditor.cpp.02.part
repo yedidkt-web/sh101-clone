@@ -1,4 +1,4 @@
-        const float levelDb = juce::Decibels::gainToDecibels (level, -60.0f);
+f);
         const float norm = juce::jlimit (0.0f, 1.0f, (levelDb + 48.0f) / 48.0f);
         g.setColour (juce::Colour (0xff020605));
         g.fillRoundedRectangle (meter.reduced (1.0f), 2.0f);
@@ -97,6 +97,23 @@ SH101CloneAudioProcessorEditor::SH101CloneAudioProcessorEditor (SH101CloneAudioP
     if (! toggles.empty())
         toggles.front()->button->setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffb3472d));
 
+    presetLabel = std::make_unique<juce::Label> ("PRESET", "PRESET");
+    presetLabel->setFont (panelFont (9.5f, true));
+    presetLabel->setColour (juce::Label::textColourId, kCream);
+    presetLabel->setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (*presetLabel);
+
+    presetBox = std::make_unique<juce::ComboBox>();
+    presetBox->setWantsKeyboardFocus (false);
+    for (int i = 0; i < processor.getNumFactoryPresets(); ++i)
+        presetBox->addItem (processor.getFactoryPresetName (i), i + 1);
+    presetBox->setSelectedId (1, juce::dontSendNotification);
+    presetBox->onChange = [this]
+    {
+        processor.loadFactoryPreset (presetBox->getSelectedId() - 1);
+    };
+    addAndMakeVisible (*presetBox);
+
     scopeDisplay = std::make_unique<ScopeDisplay> (processor);
     addAndMakeVisible (*scopeDisplay);
 
@@ -157,16 +174,4 @@ void SH101CloneAudioProcessorEditor::addFader (const juce::String& paramID, cons
                                                float centreX, float y, float height, float width,
                                                juce::Colour accent)
 {
-    auto f = std::make_unique<Fader>();
-    f->slider = std::make_unique<juce::Slider>();
-    f->slider->setSliderStyle (juce::Slider::LinearVertical);
-    f->slider->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    f->slider->setPopupDisplayEnabled (true, true, this);
-    f->slider->setColour (juce::Slider::rotarySliderFillColourId, accent);
-    f->slider->setColour (juce::Slider::textBoxTextColourId, kCream);
-    f->slider->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff141b20));
-    f->slider->setWantsKeyboardFocus (false);
-
-    if (auto* p = processor.apvts.getParameter (paramID))
-    {
-        f->slider->setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
+    auto f = std::make_unique

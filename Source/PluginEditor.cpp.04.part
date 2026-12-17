@@ -1,3 +1,22 @@
+idth, 80.0f);
+    g.setColour (juce::Colour (0xffd27a3a));
+    g.fillRect (0.0f, 78.0f, kDesignWidth, 2.0f);
+    g.setColour (juce::Colour (0xffe7b16a).withAlpha (0.55f));
+    g.fillRect (0.0f, 76.0f, 410.0f, 2.0f);
+
+    // Brand and model lettering.
+    g.setColour (kCream);
+    g.setFont (panelFont (28.0f, true));
+    g.drawText ("SH-101 CLONE", 26.0f, 10.0f, 430.0f, 34.0f, juce::Justification::centredLeft, false);
+    g.setColour (juce::Colour (0xffe7b16a));
+    g.setFont (panelFont (9.0f, true));
+    g.drawText ("CUSTOM DSP  /  MONOPHONIC ANALOGUE MODEL  /  VST3 - AU", 29.0f, 46.0f, 620.0f, 16.0f,
+                juce::Justification::centredLeft, false);
+
+    // Small vintage badge.
+    const juce::Rectangle<float> badge (690.0f, 17.0f, 152.0f, 42.0f);
+    g.setColour (juce::Colour (0xff11191e));
+    g.fillRoundedRectangle (badge, 5.0f);
     g.setColour (juce::Colour (0xffc7d1d3).withAlpha (0.5f));
     g.drawRoundedRectangle (badge.reduced (0.6f), 5.0f, 1.0f);
     g.setColour (juce::Colour (0xfff0c27a));

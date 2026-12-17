@@ -1,3 +1,15 @@
+<juce::Slider>();
+    f->slider->setSliderStyle (juce::Slider::LinearVertical);
+    f->slider->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    f->slider->setPopupDisplayEnabled (true, true, this);
+    f->slider->setColour (juce::Slider::rotarySliderFillColourId, accent);
+    f->slider->setColour (juce::Slider::textBoxTextColourId, kCream);
+    f->slider->setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff141b20));
+    f->slider->setWantsKeyboardFocus (false);
+
+    if (auto* p = processor.apvts.getParameter (paramID))
+    {
+        f->slider->setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
         f->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             processor.apvts, paramID, *f->slider);
     }
@@ -108,6 +120,11 @@ void SH101CloneAudioProcessorEditor::resized()
         t->button->setBounds (toScreen (t->bounds.getX(), t->bounds.getY(),
                                         t->bounds.getWidth(), t->bounds.getHeight()));
 
+    if (presetLabel != nullptr)
+        presetLabel->setBounds (toScreen (900.0f, 24.0f, 220.0f, 14.0f));
+    if (presetBox != nullptr)
+        presetBox->setBounds (toScreen (900.0f, 40.0f, 220.0f, 22.0f));
+
     if (scopeDisplay != nullptr)
         scopeDisplay->setBounds (toScreen (872.0f, 10.0f, 312.0f, 58.0f));
 }
@@ -175,22 +192,4 @@ void SH101CloneAudioProcessorEditor::paintPanel (juce::Graphics& g)
     // Dark header band.
     juce::ColourGradient headerGrad (kHeaderTop, 0.0f, 0.0f, kHeaderBottom, 0.0f, 80.0f, false);
     g.setGradientFill (headerGrad);
-    g.fillRect (0.0f, 0.0f, kDesignWidth, 80.0f);
-    g.setColour (juce::Colour (0xffd27a3a));
-    g.fillRect (0.0f, 78.0f, kDesignWidth, 2.0f);
-    g.setColour (juce::Colour (0xffe7b16a).withAlpha (0.55f));
-    g.fillRect (0.0f, 76.0f, 410.0f, 2.0f);
-
-    // Brand and model lettering.
-    g.setColour (kCream);
-    g.setFont (panelFont (28.0f, true));
-    g.drawText ("SH-101 CLONE", 26.0f, 10.0f, 430.0f, 34.0f, juce::Justification::centredLeft, false);
-    g.setColour (juce::Colour (0xffe7b16a));
-    g.setFont (panelFont (9.0f, true));
-    g.drawText ("CUSTOM DSP  /  MONOPHONIC ANALOGUE MODEL  /  VST3 - AU", 29.0f, 46.0f, 620.0f, 16.0f,
-                juce::Justification::centredLeft, false);
-
-    // Small vintage badge.
-    const juce::Rectangle<float> badge (690.0f, 17.0f, 152.0f, 42.0f);
-    g.setColour (juce::Colour (0xff11191e));
-    g.fillRoundedRectangle (badge, 5.0f);
+    g.fillRect (0.0f, 0.0f, kDesignW
