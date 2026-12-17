@@ -97,9 +97,7 @@ if(APPLE AND SH101_AUTO_INSTALL)
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "$<TARGET_BUNDLE_DIR:SH101Clone_AU>"
                 "$ENV{HOME}/Library/Audio/Plug-Ins/Components/SH-101 Clone.component"
-            COMMAND /bin/sh -c "killall -9 AudioComponentRegistrar 2>/dev/null || true"
-            COMMAND /bin/sh -c "pluginkit -m -a -i com.customdsp.sh101clone >/dev/null 2>&1 || true"
-            COMMENT "Installing SH-101 Clone.component to ~/Library/Audio/Plug-Ins/Components and refreshing AU registrar"
+            COMMENT "Installing SH-101 Clone.component to ~/Library/Audio/Plug-Ins/Components"
         )
     endif()
 endif()
@@ -160,8 +158,4 @@ target_compile_definitions(SH101PluginSmoke PRIVATE
 )
 target_link_libraries(SH101PluginSmoke PRIVATE
     SH101Clone
-    juce::juce_audio_formats
-    juce::juce_audio_utils
-    juce::juce_dsp
-    juce::juce_recommended_config_flags
-)
+    juce::juce_audio_forma
