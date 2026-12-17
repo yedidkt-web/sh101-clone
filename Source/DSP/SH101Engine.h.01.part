@@ -1,0 +1,236 @@
+        if (std::abs (s[0]) + std::abs (s[1]) + std::abs (s[2]) + std::abs (s[3]) < 1.0e-20f)
+        {
+            s[0] = s[1] = s[2] = s[3] = 0.0f;
+            d[0] = d[1] = d[2] = d[3] = 0.0f;
+        }
+        return prev;
+    }
+};
+
+// -----------------------------------------------------------------------------
+// Voice
+// -----------------------------------------------------------------------------
+class Voice
+{
+public:
+    void prepare (double newOsSampleRate) noexcept
+    {
+        osSampleRate = newOsSampleRate;
+        reset();
+        initRng();
+    }
+
+    void reset() noexcept
+    {
+        state = VoiceState {};
+        filter.reset();
+    }
+
+    void noteOn (int note, float /*velocity*/, const PreparedParams& p) noexcept
+    {
+        note = juce::jlimit (0, 127, note);
+
+        // Remove an existing copy, then push as the newest held note.
+        removeHeldNote (note);
+        if (state.stackCount < 16)
+            state.noteStack[state.stackCount++] = note;
+
+        const bool wasHeld = state.gateOn;
+        state.currentNote = note;
+        state.targetLogHz = std::log (midiToHz (note) * std::exp2 (p.rangeOctaves));
+        state.gateOn = true;
+
+        if (! wasHeld)
+        {
+            // First note starts on pitch and triggers the envelope.
+            state.glideLogHz = state.targetLogHz;
+            triggerEnvelope();
+        }
+        else
+        {
+            // A new note while another key is held: legato keeps the envelope,
+            // retrigger mode restarts it from the current level (no click).
+            if (p.monoMode == 1)
+                triggerEnvelope();
+            if (p.glideCoef >= 0.9999f)
+                state.glideLogHz = state.targetLogHz;
+        }
+    }
+
+    void noteOff (int note) noexcept
+    {
+        const bool wasCurrent = (note == state.currentNote);
+        const bool wasHeld = removeHeldNote (note);
+
+        if (! wasCurrent)
+            return;
+
+        if (state.stackCount > 0)
+        {
+            // Return to the most recent held note without retriggering.
+            state.currentNote = state.noteStack[state.stackCount - 1];
+            state.targetLogHz = std::log (midiToHz (state.currentNote)
+                                          * std::exp2 (lastRangeOctaves));
+        }
+        else if (wasHeld || state.gateOn)
+        {
+            state.gateOn = false;
+            if (state.envStage != VoiceState::EnvStage::idle)
+                state.envStage = VoiceState::EnvStage::release;
+        }
+    }
+
+    void allNotesOff() noexcept
+    {
+        state.stackCount = 0;
+        state.gateOn = false;
+        if (state.envStage != VoiceState::EnvStage::idle)
+            state.envStage = VoiceState::EnvStage::release;
+    }
+
+    void allSoundOff() noexcept
+    {
+        state.stackCount = 0;
+        state.gateOn = false;
+        state.envStage = VoiceState::EnvStage::idle;
+        state.envValue = 0.0f;
+        state.gateSmooth = 0.0f;
+        filter.reset();
+        state.dcX1 = state.dcY = 0.0f;
+        state.phase = 0.0f;
+    }
+
+    void setRangeForNoteOff (float rangeOctaves) noexcept
+    {
+        lastRangeOctaves = rangeOctaves;
+    }
+
+    // Renders one sample at the oversampled rate.
+    inline float process (const PreparedParams& p) noexcept
+    {
+        updateDrift (p);
+
+        // ---- LFO -----------------------------------------------------------
+        const float lfo = advanceLfo (p);
+
+        // ---- portamento ----------------------------------------------------
+        if (p.glideCoef >= 0.9999f)
+            state.glideLogHz = state.targetLogHz;
+        else
+            state.glideLogHz += (state.targetLogHz - state.glideLogHz) * p.glideCoef;
+
+        // ---- envelope ------------------------------------------------------
+        const float env = advanceEnvelope (p);
+
+        // ---- VCO pitch -----------------------------------------------------
+        const float driftCents = p.drift * (state.slowPitch * 8.0f + state.fastPitch * 0.8f);
+        const float pitchSemis = p.tuneCents / 100.0f + pendingBend * p.bendSemitones
+                                 + lfo * p.lfoPitchSemis + driftCents / 100.0f;
+        const double freq = std::exp (state.glideLogHz) * std::exp2 (pitchSemis / 12.0f);
+        const float dt = juce::jlimit (1.0e-7f, 0.45f, static_cast<float> (freq / osSampleRate));
+
+        // ---- VCO waveforms (PolyBLEP) -------------------------------------
+        state.phase += dt;
+        bool wrapped = false;
+        if (state.phase >= 1.0f)
+        {
+            state.phase -= 1.0f;
+            ++state.wrapCounter;
+            wrapped = true;
+        }
+
+        const float ph = state.phase;
+        const float saw = 2.0f * ph - 1.0f - polyBlep (ph, dt);
+
+        float pw = p.manualPw;
+        if (p.pwmMode == 1)
+        {
+            // SH-101 PWM narrows the pulse from 50% downward, driven by LFO.
+            const float mod = 0.5f + 0.5f * lfo;
+            pw = 0.5f - p.pwmDepth * 0.45f * mod;
+        }
+        else if (p.pwmMode == 2)
+        {
+            pw = 0.5f - p.pwmDepth * 0.45f * env;
+        }
+        pw += p.drift * state.slowPw * 0.025f;
+        pw = juce::jlimit (0.05f, 0.95f, pw);
+
+        float pulse = ph < pw ? 1.0f : -1.0f;
+        float t2 = ph - pw;
+        if (t2 < 0.0f) t2 += 1.0f;
+        pulse += polyBlep (ph, dt);
+        pulse -= polyBlep (t2, dt);
+
+        // ---- sub oscillator (derived from VCO wraps, like the 4013) --------
+        float sub = 0.0f;
+        switch (p.subMode)
+        {
+            case 0:  sub = (state.wrapCounter & 1u) ? 1.0f : -1.0f; break;
+            case 1:  sub = (state.wrapCounter & 2u) ? 1.0f : -1.0f; break;
+            case 2:  sub = ((state.wrapCounter & 3u) == 0u) ? 1.0f : -1.0f; break;
+            default: sub = (((state.wrapCounter & 1u) == 0u) && (ph < 0.5f)) ? 1.0f : -1.0f; break;
+        }
+        (void) wrapped;
+
+        // ---- noise ---------------------------------------------------------
+        const float white = nextBipolar (state.rngState);
+        // Paul Kellet pink filter, gently normalised.
+        state.pink0 = 0.99765f * state.pink0 + white * 0.0990460f;
+        state.pink1 = 0.96300f * state.pink1 + white * 0.2965164f;
+        state.pink2 = 0.57000f * state.pink2 + white * 1.0526913f;
+        const float pink = (state.pink0 + state.pink1 + state.pink2 + white * 0.1848f) * 0.16f;
+        const float colored = juce::jmap (p.noiseColor, white, pink);
+        state.noiseLp += noiseLpCoef * (colored - state.noiseLp);
+        const float noise = state.noiseLp * 1.1f;
+
+        // ---- source mixer --------------------------------------------------
+        float mix = p.pulseGain * pulse + p.sawGain * saw + p.subGain * sub + p.noiseGain * noise;
+
+        // DC blocker (~8 Hz) removes pulse-width / sub offsets before the VCF.
+        const float dc = mix - state.dcX1 + dcCoef * state.dcY;
+        state.dcX1 = mix;
+        state.dcY = dc;
+
+        // ---- VCF -----------------------------------------------------------
+        const float keyTrackedOct = p.keyTrack * (static_cast<float> (state.currentNote) - 60.0f) / 12.0f;
+        const float cutoffTarget = p.cutoffLog2 + keyTrackedOct
+                                   + p.filterEnvAmt * env * 7.0f
+                                   + p.filterLfoAmt * lfo * 3.0f;
+        state.cutoffLog2Smooth += cutoffCoef * (cutoffTarget - state.cutoffLog2Smooth);
+        float fc = std::exp2 (state.cutoffLog2Smooth);
+        fc = juce::jlimit (15.0f, static_cast<float> (osSampleRate * 0.42), fc);
+        const float g = std::tan (juce::MathConstants<float>::pi * fc / static_cast<float> (osSampleRate));
+
+        const float kTarget = 4.0f * p.resonance;
+        state.kSmooth += resCoef * (kTarget - state.kSmooth);
+        const float k = state.kSmooth;
+
+        const float comp = 1.0f + p.bassComp * std::max (0.0f, k);
+        // A tiny noise tick lets the filter start singing when all mixer
+        // sources are turned down and resonance is above self-oscillation.
+        const float tick = nextBipolar (state.rngState) * 1.5e-5f;
+        const float xin = dc * comp * p.preDrive + tick;
+
+        float filtered = filter.process (xin, g, k, p.stageHeadroom);
+
+        // Round, transformer-like output saturation: transparent at normal
+        // level, bounds hot resonant peaks before the VCA.
+        filtered = fastTanh (filtered * 0.85f) * (1.0f / 0.85f);
+
+        // ---- VCA -----------------------------------------------------------
+        float amp;
+        if (p.vcaMode == 1)
+        {
+            const float target = state.gateOn ? 1.0f : 0.0f;
+            state.gateSmooth += (target > state.gateSmooth ? p.gateAttackCoef : p.gateReleaseCoef)
+                                * (target - state.gateSmooth);
+            amp = state.gateSmooth;
+        }
+        else
+        {
+            amp = env;
+        }
+
+        float out = filtered * amp * p.masterGain;
+
