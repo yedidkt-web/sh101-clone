@@ -77,8 +77,8 @@ jobs:
             echo "AU:"
             lipo -info "$AU_BIN"
           } 2>&1 | tee artifacts/ci/lipo.log
-          lipo -info "$VST3_BIN" | grep -q "arm64 x86_64"
-          lipo -info "$AU_BIN" | grep -q "arm64 x86_64"
+          lipo -info "$VST3_BIN" | grep -q "arm64" && lipo -info "$VST3_BIN" | grep -q "x86_64"
+          lipo -info "$AU_BIN" | grep -q "arm64" && lipo -info "$AU_BIN" | grep -q "x86_64"
           echo "Both bundles contain arm64 and x86_64." | tee -a artifacts/ci/lipo.log
 
       - name: Package VST3 and AU bundles
@@ -111,7 +111,6 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          "$PLUGINVAL" --version | tee artifacts/ci/pluginval_version.log
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --verbose \
             "$HOME/Library/Audio/Plug-Ins/VST3/SH-101 Clone.vst3" \
             2>&1 | tee artifacts/ci/pluginval_vst3.log
@@ -154,7 +153,7 @@ jobs:
           retention-days: 14
 
       - name: Upload built VST3 and AU as artifacts
-        if: steps.build-macos.outcome == 'success'
+        if: steps.package.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: macos-vst3-au-plugins
