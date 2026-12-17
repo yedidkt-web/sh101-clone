@@ -1,0 +1,258 @@
+// Offline render harness for the SH-101 Clone DSP engine.
+// It uses the exact same sh101::Engine as the plug-in, writes 24-bit WAV files
+// and is driven by Tests/analyze_audio.py.
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_core/juce_core.h>
+
+#include "DSP/SH101Engine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace
+{
+    struct Scenario
+    {
+        std::string name;
+        sh101::SynthParams params;
+        double seconds = 2.0;
+        std::vector<sh101::MidiEvent> events;
+        std::function<void (sh101::SynthParams&, double)> automation;
+        int blockSize = 128;
+    };
+
+    sh101::MidiEvent noteOn (double sr, double t, int note, float vel = 1.0f)
+    {
+        return { static_cast<int> (std::lround (t * sr)), sh101::MidiEvent::Type::noteOn, note, vel, 0.0f };
+    }
+
+    sh101::MidiEvent noteOff (double sr, double t, int note)
+    {
+        return { static_cast<int> (std::lround (t * sr)), sh101::MidiEvent::Type::noteOff, note, 0.0f, 0.0f };
+    }
+
+    sh101::SynthParams baseParams()
+    {
+        sh101::SynthParams p;
+        p.rangeOctaves = 0.0f;
+        p.pulseLevel = 0.0f;
+        p.sawLevel = 0.90f;
+        p.subLevel = 0.0f;
+        p.noiseLevel = 0.0f;
+        p.pulseWidthPwm = 0.50f;
+        p.pwmMode = 0;
+        p.subMode = 0;
+        p.drift = 0.30f;
+        p.noiseColor = 0.15f;
+        p.cutoffHz = 1800.0f;
+        p.resonance = 0.20f;
+        p.filterEnvAmt = 0.45f;
+        p.filterLfoAmt = 0.0f;
+        p.keyTrack = 0.50f;
+        p.filterDrive = 0.25f;
+        p.bassComp = 0.85f;
+        p.attackSeconds = 0.003f;
+        p.decaySeconds = 0.35f;
+        p.sustain = 0.70f;
+        p.releaseSeconds = 0.15f;
+        p.vcaMode = 0;
+        p.lfoRateHz = 4.0f;
+        p.lfoWave = 0;
+        p.lfoPitchDepth = 0.0f;
+        p.lfoFilterDepth = 0.0f;
+        p.glideSeconds = 0.0f;
+        p.monoMode = 0;
+        p.bendSemitones = 2.0f;
+        p.masterGainDb = -6.0f;
+        return p;
+    }
+
+    std::vector<Scenario> buildScenarios()
+    {
+        std::vector<Scenario> v;
+        const double sr = 48000.0;
+
+        // 00: three held notes for tuning and harmonic analysis (C2, G2, C3).
+        {
+            Scenario s;
+            s.name = "00_notes_c2_g2_c3";
+            s.params = baseParams();
+            s.params.subLevel = 0.45f;
+            s.params.cutoffHz = 2400.0f;
+            s.seconds = 3.0;
+            double t = 0.10;
+            for (int n : { 36, 43, 48 })
+            {
+                s.events.push_back (noteOn (sr, t, n));
+                s.events.push_back (noteOff (sr, t + 0.72, n));
+                t += 0.92;
+            }
+            v.push_back (s);
+        }
+
+        // 01: classic saw + sub bass, filter pluck, 16' range, C1 register.
+        {
+            Scenario s;
+            s.name = "01_bass_pluck_sequence";
+            s.params = baseParams();
+            s.params.rangeOctaves = -1.0f;
+            s.params.sawLevel = 0.92f;
+            s.params.subLevel = 0.70f;
+            s.params.cutoffHz = 95.0f;
+            s.params.resonance = 0.22f;
+            s.params.filterEnvAmt = 0.82f;
+            s.params.keyTrack = 0.35f;
+            s.params.filterDrive = 0.35f;
+            s.params.bassComp = 0.90f;
+            s.params.attackSeconds = 0.002f;
+            s.params.decaySeconds = 0.24f;
+            s.params.sustain = 0.0f;
+            s.params.releaseSeconds = 0.09f;
+            s.params.masterGainDb = -4.0f;
+            s.seconds = 3.4;
+            const int notes[] = { 48, 48, 55, 53, 48, 51, 46, 48 };
+            double t = 0.08;
+            for (int i = 0; i < 8; ++i)
+            {
+                s.events.push_back (noteOn (sr, t, notes[i]));
+                s.events.push_back (noteOff (sr, t + 0.29, notes[i]));
+                t += 0.38;
+            }
+            v.push_back (s);
+        }
+
+        // 02: sustained bass with manual low-pass sweep 90 Hz -> 6 kHz -> 80 Hz.
+        {
+            Scenario s;
+            s.name = "02_bass_manual_filter_sweep";
+            s.params = baseParams();
+            s.params.rangeOctaves = -1.0f;
+            s.params.sawLevel = 0.85f;
+            s.params.subLevel = 0.65f;
+            s.params.cutoffHz = 90.0f;
+            s.params.resonance = 0.62f;
+            s.params.filterEnvAmt = 0.0f;
+            s.params.keyTrack = 0.0f;
+            s.params.filterDrive = 0.25f;
+            s.params.bassComp = 0.85f;
+            s.params.attackSeconds = 0.004f;
+            s.params.decaySeconds = 0.5f;
+            s.params.sustain = 1.0f;
+            s.params.releaseSeconds = 0.25f;
+            s.params.masterGainDb = -7.0f;
+            s.seconds = 5.3;
+            s.events.push_back (noteOn (sr, 0.05, 48));
+            s.events.push_back (noteOff (sr, 5.05, 48));
+            s.automation = [] (sh101::SynthParams& p, double t)
+            {
+                // 0.3..0.8 s: 90 Hz hold; 0.8..3.9 s: exponential rise to 6000 Hz;
+                // 3.9..4.4 s: hold; 4.4..5.0 s: close back to 80 Hz.
+                double hz = 90.0;
+                if (t < 0.8) hz = 90.0;
+                else if (t < 3.9) { const double u = (t - 0.8) / 3.1; hz = 90.0 * std::pow (6000.0 / 90.0, u); }
+                else if (t < 4.4) hz = 6000.0;
+                else if (t < 5.0) { const double u = (t - 4.4) / 0.6; hz = 6000.0 * std::pow (80.0 / 6000.0, u); }
+                else hz = 80.0;
+                p.cutoffHz = static_cast<float> (hz);
+            };
+            v.push_back (s);
+        }
+
+        // 03: high resonance bass sequence.
+        {
+            Scenario s;
+            s.name = "03_resonance_high";
+            s.params = baseParams();
+            s.params.sawLevel = 0.72f;
+            s.params.pulseLevel = 0.35f;
+            s.params.subLevel = 0.50f;
+            s.params.cutoffHz = 260.0f;
+            s.params.resonance = 0.90f;
+            s.params.filterEnvAmt = 0.55f;
+            s.params.keyTrack = 0.50f;
+            s.params.filterDrive = 0.30f;
+            s.params.bassComp = 0.90f;
+            s.params.attackSeconds = 0.002f;
+            s.params.decaySeconds = 0.28f;
+            s.params.sustain = 0.15f;
+            s.params.releaseSeconds = 0.15f;
+            s.params.masterGainDb = -6.0f;
+            s.seconds = 3.2;
+            const int notes[] = { 36, 43, 46, 48, 43, 36, 41, 48 };
+            double t = 0.08;
+            for (int i = 0; i < 8; ++i)
+            {
+                s.events.push_back (noteOn (sr, t, notes[i]));
+                s.events.push_back (noteOff (sr, t + 0.31, notes[i]));
+                t += 0.38;
+            }
+            v.push_back (s);
+        }
+
+        // 04: self-oscillation with all mixer sources off.
+        {
+            Scenario s;
+            s.name = "04_self_oscillation";
+            s.params = baseParams();
+            s.params.sawLevel = 0.0f;
+            s.params.subLevel = 0.0f;
+            s.params.pulseLevel = 0.0f;
+            s.params.noiseLevel = 0.0f;
+            s.params.cutoffHz = 440.0f;
+            s.params.resonance = 1.04f;
+            s.params.filterEnvAmt = 0.0f;
+            s.params.keyTrack = 1.0f;
+            s.params.filterDrive = 0.25f;
+            s.params.bassComp = 0.85f;
+            s.params.sustain = 1.0f;
+            s.params.attackSeconds = 0.005f;
+            s.params.releaseSeconds = 0.2f;
+            s.params.masterGainDb = -3.0f;
+            s.seconds = 3.6;
+            s.events.push_back (noteOn (sr, 0.05, 60));
+            s.events.push_back (noteOff (sr, 3.1, 60));
+            v.push_back (s);
+        }
+
+        // 05: pulse + LFO PWM.
+        {
+            Scenario s;
+            s.name = "05_pulse_pwm_lfo";
+            s.params = baseParams();
+            s.params.sawLevel = 0.0f;
+            s.params.pulseLevel = 1.0f;
+            s.params.pulseWidthPwm = 0.78f;
+            s.params.pwmMode = 1;
+            s.params.lfoWave = 0;
+            s.params.lfoRateHz = 2.0f;
+            s.params.cutoffHz = 5500.0f;
+            s.params.resonance = 0.12f;
+            s.params.filterEnvAmt = 0.0f;
+            s.params.keyTrack = 0.0f;
+            s.params.attackSeconds = 0.003f;
+            s.params.decaySeconds = 0.4f;
+            s.params.sustain = 1.0f;
+            s.params.releaseSeconds = 0.12f;
+            s.params.masterGainDb = -6.0f;
+            s.seconds = 2.7;
+            s.events.push_back (noteOn (sr, 0.08, 48));
+            s.events.push_back (noteOff (sr, 2.45, 48));
+            v.push_back (s);
+        }
+
+        // 06: mono legato portamento, including return to a held key.
+        {
+            Scenario s;
+            s.name = "06_portamento_legato";
+            s.params = baseParams();
+            s.params.sawLevel = 0.90f;
+            s.params.subLevel = 0.40f;
+            s.params.cutoffHz = 1500.0f;
+            s.params.resonance = 0.20f;
+            s.params.filterEnvAmt = 0.30f;
