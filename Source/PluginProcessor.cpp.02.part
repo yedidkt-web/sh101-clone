@@ -1,0 +1,112 @@
+        const auto message = metadata.getMessage();
+        const int offset = juce::jlimit (0, numSamples - 1, metadata.samplePosition);
+        sh101::MidiEvent e;
+        e.sampleOffset = offset;
+
+        if (message.isNoteOn())
+        {
+            e.type = sh101::MidiEvent::Type::noteOn;
+            e.note = message.getNoteNumber();
+            e.velocity = message.getFloatVelocity();
+            rawEvents[static_cast<size_t> (rawCount++)] = e;
+        }
+        else if (message.isNoteOff())
+        {
+            e.type = sh101::MidiEvent::Type::noteOff;
+            e.note = message.getNoteNumber();
+            rawEvents[static_cast<size_t> (rawCount++)] = e;
+        }
+        else if (message.isPitchWheel())
+        {
+            e.type = sh101::MidiEvent::Type::pitchBend;
+            e.bend = juce::jlimit (-1.0f, 1.0f, (static_cast<float> (message.getPitchWheelValue()) - 8192.0f) / 8192.0f);
+            rawEvents[static_cast<size_t> (rawCount++)] = e;
+        }
+        else if (message.isAllNotesOff())
+        {
+            e.type = sh101::MidiEvent::Type::allNotesOff;
+            rawEvents[static_cast<size_t> (rawCount++)] = e;
+        }
+        else if (message.isAllSoundOff())
+        {
+            e.type = sh101::MidiEvent::Type::allSoundOff;
+            rawEvents[static_cast<size_t> (rawCount++)] = e;
+        }
+        else if (message.isChannelPressure() || message.isController())
+        {
+            // SH-101 has no velocity, aftertouch or modulation-wheel input.
+        }
+    }
+
+    // The arp clock follows the host transport tempo when available.
+    double bpm = 120.0;
+    if (auto* playHead = getPlayHead())
+    {
+        if (auto position = playHead->getPosition())
+        {
+            if (auto tempo = position->getBpm())
+                bpm = *tempo;
+        }
+    }
+
+    const bool arpEnabled = cached.arpOn != nullptr && cached.arpOn->load (std::memory_order_relaxed) > 0.5f;
+
+    std::array<sh101::MidiEvent, sh101::kMaxMidiEvents> engineEvents;
+    const int engineEventCount = buildArpEvents (rawEvents.data(), rawCount, numSamples, bpm,
+                                                  getSampleRate(), arpEnabled,
+                                                  engineEvents.data(), sh101::kMaxMidiEvents);
+
+    const auto params = readParameters();
+    const int scratchSize = monoBuffer.getNumSamples();
+    if (numSamples > scratchSize)
+        monoBuffer.setSize (1, numSamples, false, false, true);
+
+    float* mono = monoBuffer.getWritePointer (0);
+    engine.processBlock (nullptr, mono, numSamples, engineEvents.data(), engineEventCount, params);
+
+    // Mono SH-101 voice, copied to every output channel.
+    float peak = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+        peak = juce::jmax (peak, std::abs (mono[i]));
+
+    for (int ch = 0; ch < numChannels; ++ch)
+        buffer.copyFrom (ch, 0, mono, numSamples);
+
+    for (int i = 0; i < numSamples; ++i)
+        scopeBuffer.push (mono[i]);
+
+    // Meter ballistics: quick rise, slow fall (computed per block).
+    const float previous = outputMeter.load (std::memory_order_relaxed);
+    const float decayed = previous * (numSamples > 0 ? std::exp (-static_cast<float> (numSamples) / (static_cast<float> (getSampleRate()) * 0.35f)) : 1.0f);
+    outputMeter.store (juce::jmax (peak, decayed), std::memory_order_relaxed);
+}
+
+// =============================================================================
+// State
+// =============================================================================
+void SH101CloneAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    if (auto xml = state.createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void SH101CloneAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    }
+}
+
+juce::AudioProcessorEditor* SH101CloneAudioProcessor::createEditor()
+{
+    return new SH101CloneAudioProcessorEditor (*this);
+}
+
+//==============================================================================
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new SH101CloneAudioProcessor();
+}
